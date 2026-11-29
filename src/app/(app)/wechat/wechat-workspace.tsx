@@ -2542,8 +2542,12 @@ export function WechatWorkspace({
               initialDraft={quickCreateDraft}
               onDone={() => setQuickCreateOpen(false)}
               onCreated={async (customerId) => {
-                await linkWechatCustomerAction(activeChat.id, customerId);
-                toast.success("已创建客户并关联当前微信会话");
+                const res = await linkWechatCustomerAction(activeChat.id, customerId);
+                if (res && "error" in res && res.error) {
+                  toast.error(`客户已创建，但关联当前微信会话失败：${res.error}`);
+                } else {
+                  toast.success("已创建客户并关联当前微信会话");
+                }
                 router.refresh();
               }}
             />

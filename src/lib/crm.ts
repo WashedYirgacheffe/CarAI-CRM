@@ -91,17 +91,27 @@ export function formatCustomerRemark(fields: CustomerRemarkFields, template?: st
   return out || fields.company?.trim() || contactName || rawNickname || "";
 }
 
-/** 按中文名或两位国家码反查国家 ISO 码 */
+/**
+ * 按中文名或两位国家码反查国家 ISO 码。
+ * 严格要求整段文本本身就是国家表达（如 "澳大利亚"、"AU"、"澳大利亚 AU"、"澳大利亚(AU)"、"AU 澳大利亚"），
+ * 避免将公司名里的 "IT Solutions"、"ABC CO"、"US Steel" 等双字母词误判为国家。
+ */
 export function matchCountryCode(text: string): string | null {
   const t = text.trim();
   if (!t) return null;
-  const upper = t.toUpperCase();
-  if (COUNTRY_MAP.has(upper)) return upper;
-  // 如 "澳大利亚 AU" 或 "AU 澳大利亚"
-  const codeMatch = t.match(/(?:^|[\s(/（])([A-Z]{2})(?:$|[\s)）])/);
-  if (codeMatch && COUNTRY_MAP.has(codeMatch[1])) return codeMatch[1];
+  if (/^[A-Za-z]{2}$/.test(t)) {
+    const upper = t.toUpperCase();
+    return COUNTRY_MAP.has(upper) ? upper : null;
+  }
   for (const [code, name] of COUNTRY_TABLE) {
-    if (t === name || t.includes(name)) return code;
+    if (t === name) return code;
+    if (t.includes(name)) {
+      const rest = t
+        .replace(name, "")
+        .replace(/[\s()（）/]+/g, "")
+        .toUpperCase();
+      if (!rest || rest === code) return code;
+    }
   }
   return null;
 }
@@ -118,16 +128,31 @@ export type ParsedCustomerRemark = {
  * 解析外贸常见微信备注 / 档案名，例如：
  * "D. 澳大利亚 AU-WERK AESTHETICS-Taryn McLaren-Taryn"
  * → { grade: "D", country: "AU", company: "WERK AESTHETICS", contactName: "Taryn McLaren", nickname: "Taryn" }
+ *
+ * 保守解析：避免把 "A Wang"、"B-Trading"、"IT Solutions" 等普通昵称/公司名误判为等级或国家。
  */
 export function parseCustomerRemark(raw: string): ParsedCustomerRemark {
   let text = raw.trim();
   if (!text) return { grade: null, country: null, company: null, contactName: null, nickname: null };
 
   let grade: CustomerGrade | null = null;
-  const gradeMatch = text.match(/^([SABCDsabcd])\s*[.、:：\-\s]\s*(.+)$/);
-  if (gradeMatch) {
-    grade = normalizeGrade(gradeMatch[1]);
-    text = gradeMatch[2].trim();
+  const strongGrade = text.match(/^([SABCDsabcd])\s*[.、:：]\s*(.+)$/);
+  if (strongGrade) {
+    grade = normalizeGrade(strongGrade[1]);
+    text = strongGrade[2].trim();
+  } else {
+    // 空格或短横线开头（如 "B-德国 DE-Bosch" / "D 澳大利亚 AU-WERK"）仅在后续首段明确为国家且含分段时才视为等级
+    const weakGrade = text.match(/^([SABCDsabcd])\s*[-–—\s]\s*(.+)$/);
+    if (weakGrade) {
+      const candidateParts = weakGrade[2]
+        .split(/\s*[-–—]\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (candidateParts.length >= 2 && matchCountryCode(candidateParts[0])) {
+        grade = normalizeGrade(weakGrade[1]);
+        text = weakGrade[2].trim();
+      }
+    }
   }
 
   const parts = text
@@ -136,7 +161,7 @@ export function parseCustomerRemark(raw: string): ParsedCustomerRemark {
     .filter(Boolean);
 
   let country: string | null = null;
-  if (parts.length > 0) {
+  if (parts.length >= 2 || (parts.length === 1 && grade)) {
     const matched = matchCountryCode(parts[0]);
     if (matched) {
       country = matched;

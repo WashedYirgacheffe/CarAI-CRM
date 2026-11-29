@@ -101,6 +101,10 @@ export function CustomerForm({
   const [contactName, setContactName] = useState(initialDraft?.contactName ?? "");
   const [contactNickname, setContactNickname] = useState(initialDraft?.contactNickname ?? "");
   const [contactWechat, setContactWechat] = useState(initialDraft?.contactWechat ?? "");
+  const [contactTitle, setContactTitle] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [contactWhatsapp, setContactWhatsapp] = useState("");
   const [quickPaste, setQuickPaste] = useState("");
   const [showPaste, setShowPaste] = useState(false);
 
@@ -231,7 +235,7 @@ export function CustomerForm({
           <FieldErrors state={state} name="name" />
         </Field>
 
-        {/* 当暂不知道公司名时，把主联系人提前到最前面，符合展会先加人的录入顺序 */}
+        {/* 当暂不知道公司名时，把主联系人提前到最前面，符合展会先加人的录入顺序；所有联系人字段均受控，切换不丢值 */}
         {isNew && companyPending && (
           <PrimaryContactFields
             state={state}
@@ -241,6 +245,14 @@ export function CustomerForm({
             setContactNickname={setContactNickname}
             contactWechat={contactWechat}
             setContactWechat={setContactWechat}
+            contactTitle={contactTitle}
+            setContactTitle={setContactTitle}
+            contactEmail={contactEmail}
+            setContactEmail={setContactEmail}
+            contactPhone={contactPhone}
+            setContactPhone={setContactPhone}
+            contactWhatsapp={contactWhatsapp}
+            setContactWhatsapp={setContactWhatsapp}
             requiredContact
             onBlurCheck={onBlurCheck}
           />
@@ -354,6 +366,14 @@ export function CustomerForm({
             setContactNickname={setContactNickname}
             contactWechat={contactWechat}
             setContactWechat={setContactWechat}
+            contactTitle={contactTitle}
+            setContactTitle={setContactTitle}
+            contactEmail={contactEmail}
+            setContactEmail={setContactEmail}
+            contactPhone={contactPhone}
+            setContactPhone={setContactPhone}
+            contactWhatsapp={contactWhatsapp}
+            setContactWhatsapp={setContactWhatsapp}
             onBlurCheck={onBlurCheck}
           />
         )}
@@ -385,6 +405,14 @@ function PrimaryContactFields({
   setContactNickname,
   contactWechat,
   setContactWechat,
+  contactTitle,
+  setContactTitle,
+  contactEmail,
+  setContactEmail,
+  contactPhone,
+  setContactPhone,
+  contactWhatsapp,
+  setContactWhatsapp,
   requiredContact = false,
   onBlurCheck,
 }: {
@@ -395,6 +423,14 @@ function PrimaryContactFields({
   setContactNickname: (v: string) => void;
   contactWechat: string;
   setContactWechat: (v: string) => void;
+  contactTitle: string;
+  setContactTitle: (v: string) => void;
+  contactEmail: string;
+  setContactEmail: (v: string) => void;
+  contactPhone: string;
+  setContactPhone: (v: string) => void;
+  contactWhatsapp: string;
+  setContactWhatsapp: (v: string) => void;
   requiredContact?: boolean;
   onBlurCheck: (e: React.FocusEvent<HTMLInputElement>) => void;
 }) {
@@ -437,20 +473,39 @@ function PrimaryContactFields({
         </Field>
         <Field>
           <FieldLabel htmlFor="c-ctitle">职位</FieldLabel>
-          <Input id="c-ctitle" name="contactTitle" placeholder="如 Purchasing Manager" />
+          <Input
+            id="c-ctitle"
+            name="contactTitle"
+            value={contactTitle}
+            onChange={(e) => setContactTitle(e.target.value)}
+            placeholder="如 Purchasing Manager"
+          />
         </Field>
         <Field>
           <FieldLabel htmlFor="c-cemail">邮箱</FieldLabel>
-          <Input id="c-cemail" name="contactEmail" type="email" onBlur={onBlurCheck} />
+          <Input
+            id="c-cemail"
+            name="contactEmail"
+            type="email"
+            value={contactEmail}
+            onChange={(e) => setContactEmail(e.target.value)}
+            onBlur={onBlurCheck}
+          />
           <FieldErrors state={state} name="contactEmail" />
         </Field>
         <Field>
           <FieldLabel htmlFor="c-cphone">电话</FieldLabel>
-          <Input id="c-cphone" name="contactPhone" />
+          <Input id="c-cphone" name="contactPhone" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
         </Field>
         <Field className="sm:col-span-2">
           <FieldLabel htmlFor="c-cwa">WhatsApp</FieldLabel>
-          <Input id="c-cwa" name="contactWhatsapp" placeholder="带国家区号，如 +1 555 123 4567" />
+          <Input
+            id="c-cwa"
+            name="contactWhatsapp"
+            value={contactWhatsapp}
+            onChange={(e) => setContactWhatsapp(e.target.value)}
+            placeholder="带国家区号，如 +1 555 123 4567"
+          />
           <FieldDescription>邮箱用企业域名时，会一起参与查重。</FieldDescription>
         </Field>
       </div>
