@@ -37,7 +37,8 @@ crontab deploy/crontab                   # 每日备份
 - 还没有域名时可临时用 `<IP 用横线连接>.sslip.io`（如 `47-82-101-128.sslip.io`），它会自动解析到该 IP。
 - 登录 Cookie 在生产环境带 `Secure`，所以必须通过 HTTPS 访问。
 - `deploy/backup.sh` 每天把数据库、上传文件和 WhatsApp 凭证备份到 `/opt/crm/backups`，保留 14 天。
-- 更新版本：同步代码后执行 `docker compose build web migrate worker && docker compose run --rm migrate && docker compose up -d web worker`。
+- 更新版本：同步代码后执行 `docker compose build web migrate worker && docker compose run --rm migrate && docker compose up -d web worker`（若仅改动前端页面 / 官网落地页且无数据库变更，可仅执行 `docker compose build web && docker compose up -d web`）。
+- 官网落地页：`Caddyfile` 默认将 `{$LANDING_DOMAIN:caraicrm.com}`（及 `www.` 永久重定向）反代到 `web:3000`，由 `src/proxy.ts` 将根路径 `/` 内部重写到 `/landing`。
 
 产品图片和视频、邮件附件、WhatsApp 图片视频等文件：
 
@@ -52,6 +53,7 @@ crontab deploy/crontab                   # 每日备份
 | 变量 | 说明 |
 |---|---|
 | `APP_SECRET` | 加密邮箱密码（AES-256-GCM），生产环境必填，设定后不要再改 |
+| `LANDING_DOMAIN` | 官网落地页域名（默认 `caraicrm.com`，`Caddyfile` 与 `src/proxy.ts` 将其根路径重写至 `/landing`） |
 | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | Anthropic Messages 兼容接口，用于 AI 写信、翻译、邮件摘要、客户速览与跟进建议 |
 | `UPLOAD_DIR` | 未配置 OSS 时，上传文件和附件的本地目录 |
 | `OSS_BUCKET` / `OSS_REGION` / `OSS_ENDPOINT` / `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` | 阿里云 OSS，存图片、视频和附件；`OSS_PREFIX` 可给本地开发加前缀 |
@@ -87,6 +89,7 @@ crontab deploy/crontab                   # 每日备份
 | `src/app/(print)` | 报价单 / PI 打印页（浏览器打印 → 另存为 PDF） |
 | `src/app/(auth)` | 登录、注册 |
 | `src/app/(app)` | 后台页面；`settings/` 为组织与权限设置 |
+| `src/app/landing` | 官网落地页（`/landing`），含 `landing.css` 与 `src/components/landing/` 各交互区块 |
 
 ## 阶段
 
@@ -95,5 +98,6 @@ crontab deploy/crontab                   # 每日备份
 - **P2 单据（已完成）**：产品库（分类、图片、停售）、多币种报价单（汇率快照、换币种自动折算、复制重报）、报价单转订单（自动标记已接受、商机赢单）、订单收款与待收统计、报价单 / PI 打印、单据抬头与汇率设置
 - **P3 邮件（已完成）**：IMAP/SMTP 绑定（常见邮箱预设、保存前测试连接、密码加密）、收件箱 / 已发送同步、写信回复转发与附件、按联系人邮箱和公司域名自动归档到客户，陌生来信自动建线索、客户详情的往来邮件
 - **P4 WhatsApp / AI / 统计（已完成）**：WhatsApp 手机号配对码或扫码登录、收发消息并关联客户；AI 写信、回复、润色、翻译，邮件摘要与意图识别，客户背景速览与跟进建议；统计报表（询盘来源转化、跟进方式、沟通量、团队业绩）
+- **P5 个人微信、社媒矩阵、AI 单据与官网落地页（已完成）**：桌面端（Windows / macOS）个人微信零封号白名单只读同步与半自动一键上屏、海外社媒矩阵独立指纹浏览器（Camoufox）与私信监听、AI 外贸单据工作台（`/doc`，10 种外贸单据套版）、多模态文件审单预览，以及 `caraicrm.com` 官网落地页（`/landing`）
 
 > WhatsApp 采用关联设备方式登录（手机号配对码或扫码，非官方接口，基于 Baileys），有被封号的风险：建议使用专门的业务号，不要群发营销消息。
