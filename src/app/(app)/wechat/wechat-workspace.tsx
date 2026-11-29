@@ -44,6 +44,9 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { formatCustomerRemark, parseCustomerRemark } from "@/lib/crm";
+import { CopyRemarkButton, GradeBadge, PendingCompanyBadge } from "@/components/crm/bits";
+import { CustomerForm, type CustomerInitialDraft, type CustomerOptionsProp } from "@/components/crm/customer-form";
 import { parsePastedWechatLog, resolveWechatSearchKey, wechatDisplayName, WX_MSG_STATUS_LABEL, WX_SYNC_MODES, WX_SYNC_STATUS_LABEL, type ParsedWechatLine } from "@/lib/wechat";
 import {
   clearWechatMessagesAction,
@@ -135,7 +138,7 @@ type ChatItem = {
   muted: boolean;
   syncEnabled: boolean;
   customerId: string | null;
-  customer: { id: string; name: string; country: string | null } | null;
+  customer: { id: string; name: string; country: string | null; grade?: string | null; companyPending?: boolean } | null;
   lastMessageAt: string | null;
   lastText: string | null;
   unread: number;
@@ -175,7 +178,15 @@ type ActiveChat = {
   muted: boolean;
   syncEnabled: boolean;
   customerId: string | null;
-  customer: { id: string; name: string; country: string | null } | null;
+  customer: {
+    id: string;
+    name: string;
+    country: string | null;
+    grade?: string | null;
+    companyPending?: boolean;
+    contactName?: string | null;
+    contactNickname?: string | null;
+  } | null;
   pinnedAt: string | null;
   archived: boolean;
   messages: ChatMessage[];
@@ -465,6 +476,8 @@ export function WechatWorkspace({
   totalUnreadAny,
   archivedCount,
   canAi,
+  canCreateCustomer,
+  customerOptions,
   quickReplies,
   chats,
   activeChat,
@@ -476,6 +489,8 @@ export function WechatWorkspace({
   totalUnreadAny: number;
   archivedCount: number;
   canAi: boolean;
+  canCreateCustomer: boolean;
+  customerOptions: CustomerOptionsProp;
   quickReplies: { id: string; title: string; body: string }[];
   chats: ChatItem[];
   activeChat: ActiveChat | null;
@@ -528,8 +543,42 @@ export function WechatWorkspace({
   const [editName, setEditName] = useState("");
 
   const [linkOpen, setLinkOpen] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [custQuery, setCustQuery] = useState("");
-  const [custResults, setCustResults] = useState<{ id: string; name: string; country: string | null }[]>([]);
+  const [custResults, setCustResults] = useState<
+    { id: string; name: string; country: string | null; grade: string | null; companyPending: boolean; contactName: string | null; contactNickname: string | null }[]
+  >([]);
+
+  const recommendedRemark = activeChat?.customer
+    ? formatCustomerRemark(
+        {
+          grade: activeChat.customer.grade,
+          country: activeChat.customer.country,
+          company: activeChat.customer.name,
+          companyPending: activeChat.customer.companyPending,
+          contactName: activeChat.customer.contactName,
+          nickname: activeChat.customer.contactNickname,
+        },
+        customerOptions.nameTemplate,
+      )
+    : "";
+
+  const quickCreateDraft: CustomerInitialDraft | undefined = activeChat
+    ? (() => {
+        const raw = (activeChat.remark || activeChat.name || "").trim();
+        const parsed = parseCustomerRemark(raw);
+        const fallbackName = activeChat.name?.trim() || activeChat.remark?.trim() || "";
+        return {
+          grade: parsed.grade,
+          country: parsed.country,
+          name: parsed.company ?? "",
+          companyPending: !parsed.company,
+          contactName: parsed.contactName || fallbackName,
+          contactNickname: parsed.nickname || (activeChat.name && activeChat.name !== parsed.contactName ? activeChat.name : ""),
+          contactWechat: activeChat.wechatNo || "",
+        };
+      })()
+    : undefined;
 
   const msgEndRef = useRef<HTMLDivElement>(null);
 
@@ -1165,17 +1214,43 @@ export function WechatWorkspace({
                       {anchor?.label ? `（${anchor.label}）` : ""}
                     </span>
                     {activeChat.customer ? (
-                      <Link
-                        href={`/customers/${activeChat.customer.id}`}
-                        className="inline-flex min-w-0 items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
-                      >
-                        <Building2 className="size-3 shrink-0" />
-                        <span className="truncate">{activeChat.customer.name}</span>
-                      </Link>
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <GradeBadge value={activeChat.customer.grade} />
+                        <Link
+                          href={`/customers/${activeChat.customer.id}`}
+                          className="inline-flex min-w-0 items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
+                        >
+                          <Building2 className="size-3 shrink-0" />
+                          <span className="truncate">{activeChat.customer.name}</span>
+                        </Link>
+                        {activeChat.customer.companyPending && <PendingCompanyBadge />}
+                        {recommendedRemark && (
+                          <CopyRemarkButton
+                            text={recommendedRemark}
+                            label={activeChat.remark?.trim() !== recommendedRemark ? "复制推荐备注" : "复制备注"}
+                            className={cn(
+                              "hidden sm:inline-flex",
+                              activeChat.remark?.trim() !== recommendedRemark &&
+                                "border-emerald-300 bg-emerald-50/70 text-emerald-700 hover:border-emerald-400 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300",
+                            )}
+                          />
+                        )}
+                      </span>
                     ) : (
-                      <button type="button" onClick={openLinkDialog} className="text-emerald-700 hover:underline dark:text-emerald-400">
-                        + 关联客户
-                      </button>
+                      <span className="inline-flex items-center gap-2">
+                        <button type="button" onClick={openLinkDialog} className="text-emerald-700 hover:underline dark:text-emerald-400">
+                          + 关联客户
+                        </button>
+                        {canCreateCustomer && !activeChat.isGroup && (
+                          <button
+                            type="button"
+                            onClick={() => setQuickCreateOpen(true)}
+                            className="text-primary hover:underline"
+                          >
+                            一键建档
+                          </button>
+                        )}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -2394,10 +2469,22 @@ export function WechatWorkspace({
                       router.refresh();
                     });
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm active:bg-muted md:py-2 md:hover:bg-muted"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm active:bg-muted md:py-2 md:hover:bg-muted"
                 >
-                  <span className="truncate font-medium">{c.name}</span>
-                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <GradeBadge value={c.grade} />
+                      <span className="truncate font-medium">{c.name}</span>
+                      {c.companyPending && <PendingCompanyBadge />}
+                    </div>
+                    {(c.contactName || c.contactNickname) && (
+                      <div className="truncate text-xs text-muted-foreground">
+                        {c.contactName}
+                        {c.contactNickname && c.contactNickname !== c.contactName ? `（${c.contactNickname}）` : ""}
+                      </div>
+                    )}
+                  </div>
+                  <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                     {c.country || ""}
                     {activeChat?.customerId === c.id && <Check className="size-3.5 text-emerald-600" />}
                   </span>
@@ -2407,7 +2494,7 @@ export function WechatWorkspace({
             </div>
           </div>
           <DialogFooter>
-            {activeChat?.customerId && (
+            {activeChat?.customerId ? (
               <Button
                 variant="ghost"
                 className="mr-auto text-destructive"
@@ -2423,9 +2510,48 @@ export function WechatWorkspace({
               >
                 解除关联
               </Button>
+            ) : (
+              canCreateCustomer &&
+              activeChat &&
+              !activeChat.isGroup && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="mr-auto"
+                  onClick={() => {
+                    setLinkOpen(false);
+                    setQuickCreateOpen(true);
+                  }}
+                >
+                  <Plus className="mr-1 size-3.5" /> 新建客户并关联
+                </Button>
+              )
             )}
             <Button variant="outline" onClick={() => setLinkOpen(false)}>关闭</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── 弹窗 6：从当前微信会话一键建档 ── */}
+      <Dialog open={quickCreateOpen} onOpenChange={setQuickCreateOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          {quickCreateOpen && activeChat && (
+            <CustomerForm
+              key={activeChat.id}
+              options={customerOptions}
+              initialDraft={quickCreateDraft}
+              onDone={() => setQuickCreateOpen(false)}
+              onCreated={async (customerId) => {
+                const res = await linkWechatCustomerAction(activeChat.id, customerId);
+                if (res && "error" in res && res.error) {
+                  toast.error(`客户已创建，但关联当前微信会话失败：${res.error}`);
+                } else {
+                  toast.success("已创建客户并关联当前微信会话");
+                }
+                router.refresh();
+              }}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </div>

@@ -50,9 +50,9 @@ import { NativeSelect } from "@/components/native-select";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
-import { FOLLOW_METHODS, countryName, followMethodLabel, formatDate, formatDateTime, formatMoney, relativeDays, toLocalInput } from "@/lib/crm";
+import { FOLLOW_METHODS, countryName, followMethodLabel, formatCustomerRemark, formatDate, formatDateTime, formatMoney, relativeDays, toLocalInput } from "@/lib/crm";
 import { COUNTRY_TZ } from "@/lib/dashboard";
-import { StarRating, StatusBadge } from "@/components/crm/bits";
+import { CopyRemarkButton, GradeBadge, PendingCompanyBadge, StarRating, StatusBadge } from "@/components/crm/bits";
 import { CustomerForm, type CustomerOptionsProp, type EditableCustomer } from "@/components/crm/customer-form";
 import { ReleaseForm } from "@/components/crm/customer-table";
 import { OpportunityForm, type StageOption } from "@/components/crm/opportunity-form";
@@ -69,6 +69,7 @@ import {
   deleteCustomerAction,
   releaseCustomersAction,
   saveContactAction,
+  setGradeAction,
   setStarAction,
   transferCustomersAction,
 } from "../actions";
@@ -97,10 +98,12 @@ type CustomerView = EditableCustomer & {
 type ContactView = {
   id: string;
   name: string;
+  nickname: string | null;
   title: string | null;
   email: string | null;
   phone: string | null;
   whatsapp: string | null;
+  wechat: string | null;
   remark: string | null;
   isPrimary: boolean;
 };
@@ -213,6 +216,18 @@ export function CustomerDetail({
   const [busy, setBusy] = useState(false);
   const close = () => setModal(null);
   const canEdit = access.edit;
+  const primaryContact = contacts.find((x) => x.isPrimary) ?? contacts[0] ?? null;
+  const standardRemark = formatCustomerRemark(
+    {
+      grade: c.grade,
+      country: c.country,
+      company: c.name,
+      companyPending: c.companyPending,
+      contactName: primaryContact?.name,
+      nickname: primaryContact?.nickname,
+    },
+    options.nameTemplate,
+  );
   const primaryEmail = contacts.find((x) => x.email)?.email ?? null;
   const primaryWa = contacts.find((x) => x.whatsapp || x.phone)?.whatsapp ?? contacts.find((x) => x.phone)?.phone ?? null;
   const composeHref = comms.mailEnabled && primaryEmail ? `/mail/compose?to=${encodeURIComponent(primaryEmail)}` : null;
@@ -334,17 +349,42 @@ export function CustomerDetail({
                   </span>
                 </div>
                 <div className="min-w-0 flex-1 space-y-1.5">
-                  <h2 className="text-xl leading-snug font-normal break-words">
-                    <HeroText heroKey={`cust:${c.id}`} className="inline-block max-w-full">
-                      {c.name}
-                    </HeroText>
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="text-xl leading-snug font-normal break-words">
+                      <HeroText heroKey={`cust:${c.id}`} className="inline-block max-w-full">
+                        {c.name}
+                      </HeroText>
+                    </h2>
+                    {c.companyPending && (
+                      <button
+                        type="button"
+                        onClick={() => canEdit && setModal("edit")}
+                        className={cn(canEdit && "cursor-pointer hover:opacity-80")}
+                        title={canEdit ? "点击补全公司名称" : "尚未补全公司名称"}
+                      >
+                        <PendingCompanyBadge />
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <GradeBadge value={c.grade} onChange={canEdit ? (v) => setGradeAction(c.id, v) : undefined} />
                     <StarRating value={c.star} size="md" onChange={canEdit ? (v) => setStarAction(c.id, v) : undefined} />
                     {c.statusName && <StatusBadge name={c.statusName} color={c.statusColor} />}
                   </div>
                 </div>
               </div>
+
+              {standardRemark && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-muted-foreground">标准识别名 / 微信备注</div>
+                    <div className="truncate font-mono text-xs text-foreground" title={standardRemark}>
+                      {standardRemark}
+                    </div>
+                  </div>
+                  <CopyRemarkButton text={standardRemark} label="复制" />
+                </div>
+              )}
 
               <ul className="space-y-1.5 text-sm text-muted-foreground">
                 {c.country && (
@@ -412,7 +452,15 @@ export function CustomerDetail({
           )}
 
           <div className="max-xl:order-3">
-            <ContactsCard customerId={c.id} contacts={contacts} canEdit={canEdit} mailEnabled={comms.mailEnabled} waEnabled={comms.waEnabled} />
+            <ContactsCard
+              customerId={c.id}
+              customerMeta={{ grade: c.grade, country: c.country, company: c.name, companyPending: c.companyPending }}
+              nameTemplate={options.nameTemplate}
+              contacts={contacts}
+              canEdit={canEdit}
+              mailEnabled={comms.mailEnabled}
+              waEnabled={comms.waEnabled}
+            />
           </div>
 
           {memories && <div className="max-xl:order-6">{memories}</div>}
@@ -1062,12 +1110,16 @@ function LocalTime({ country, myTz }: { country: string; myTz: string }) {
 
 function ContactsCard({
   customerId,
+  customerMeta,
+  nameTemplate,
   contacts,
   canEdit,
   mailEnabled,
   waEnabled,
 }: {
   customerId: string;
+  customerMeta: { grade?: string | null; country?: string | null; company: string; companyPending?: boolean };
+  nameTemplate?: string | null;
   contacts: ContactView[];
   canEdit: boolean;
   mailEnabled: boolean;
@@ -1095,7 +1147,12 @@ function ContactsCard({
         <p className="pt-2 pb-5 text-center text-sm text-muted-foreground">还没有联系人</p>
       ) : (
         <ul className="divide-y divide-border/70">
-          {contacts.map((ct) => (
+          {contacts.map((ct) => {
+            const contactRemark = formatCustomerRemark(
+              { ...customerMeta, contactName: ct.name, nickname: ct.nickname },
+              nameTemplate,
+            );
+            return (
             <li key={ct.id} className="group flex gap-3 py-3 text-sm">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
                 {initialOf(ct.name)}
@@ -1103,24 +1160,36 @@ function ContactsCard({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate font-medium">{ct.name}</span>
+                  {ct.nickname && ct.nickname !== ct.name && (
+                    <span className="shrink-0 text-xs text-muted-foreground">({ct.nickname})</span>
+                  )}
                   {ct.isPrimary && (
                     <span className="shrink-0 rounded-md bg-primary/10 px-1.5 text-[11px] leading-5 font-medium text-primary" title="主联系人">
                       主
                     </span>
                   )}
-                  {canEdit && (
-                    <span className="ml-auto flex opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-                      <Button variant="ghost" size="icon-xs" aria-label={`编辑 ${ct.name}`} onClick={() => setEditing(ct)}>
-                        <Pencil />
-                      </Button>
-                      <Button variant="ghost" size="icon-xs" aria-label={`删除 ${ct.name}`} onClick={() => runAction(deleteContactAction(ct.id))}>
-                        <Trash2 />
-                      </Button>
-                    </span>
-                  )}
+                  <span className="ml-auto flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                    <CopyRemarkButton text={contactRemark} size="icon" />
+                    {canEdit && (
+                      <>
+                        <Button variant="ghost" size="icon-xs" aria-label={`编辑 ${ct.name}`} onClick={() => setEditing(ct)}>
+                          <Pencil />
+                        </Button>
+                        <Button variant="ghost" size="icon-xs" aria-label={`删除 ${ct.name}`} onClick={() => runAction(deleteContactAction(ct.id))}>
+                          <Trash2 />
+                        </Button>
+                      </>
+                    )}
+                  </span>
                 </div>
                 {ct.title && <p className="text-xs text-muted-foreground">{ct.title}</p>}
                 <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                  {ct.wechat && (
+                    <p className="flex items-center gap-1.5">
+                      <MessageCircle className="size-3 shrink-0 text-emerald-600" />
+                      <span className="truncate">微信：{ct.wechat}</span>
+                    </p>
+                  )}
                   {ct.email && (
                     <a
                       href={mailEnabled ? `/mail/compose?to=${encodeURIComponent(ct.email)}` : `mailto:${ct.email}`}
@@ -1155,7 +1224,8 @@ function ContactsCard({
                 </div>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
@@ -1199,8 +1269,16 @@ function ContactForm({
         <div className="grid gap-4 sm:grid-cols-2">
           <Field>
             <FieldLabel htmlFor="ct-name">姓名</FieldLabel>
-            <Input id="ct-name" name="name" defaultValue={contact.name} required autoFocus />
+            <Input id="ct-name" name="name" defaultValue={contact.name} required autoFocus placeholder="如 Taryn McLaren" />
             <FieldErrors state={state} name="name" />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="ct-nickname">常用称呼 / 微信名</FieldLabel>
+            <Input id="ct-nickname" name="nickname" defaultValue={contact.nickname ?? ""} placeholder="如 Taryn" />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="ct-wechat">微信号</FieldLabel>
+            <Input id="ct-wechat" name="wechat" defaultValue={contact.wechat ?? ""} placeholder="WeChat ID" />
           </Field>
           <Field>
             <FieldLabel htmlFor="ct-title">职位</FieldLabel>

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { prisma, tenantDb } from "@/server/db";
 import { can } from "@/server/auth";
 import { aiConfigured } from "@/server/ai";
+import { customerOptions } from "@/server/customer-list";
 import { ensureWxAccount, expireStagedWechatMessages, requireWechatUser } from "@/server/wechat";
 import { WechatWorkspace } from "./wechat-workspace";
 
@@ -21,7 +22,7 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
   const chatId = s("chat");
   const contains = { contains: q, mode: "insensitive" as const };
 
-  const [chats, activeChat, quickReplies, unreadChats, totalUnreadAny, archivedCount] = await Promise.all([
+  const [chats, activeChat, quickReplies, unreadChats, totalUnreadAny, archivedCount, custOptions] = await Promise.all([
     db.wxChat.findMany({
       where: {
         accountId: account.id,
@@ -50,13 +51,27 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
       },
       orderBy: [{ pinnedAt: { sort: "desc", nulls: "last" } }, { lastMessageAt: { sort: "desc", nulls: "last" } }, { updatedAt: "desc" }],
       take: 300,
-      include: { customer: { select: { id: true, name: true, country: true } } },
+      include: { customer: { select: { id: true, name: true, country: true, grade: true, companyPending: true } } },
     }),
     chatId
       ? db.wxChat.findFirst({
           where: { id: chatId, accountId: account.id },
           include: {
-            customer: { select: { id: true, name: true, country: true } },
+            customer: {
+              select: {
+                id: true,
+                name: true,
+                country: true,
+                grade: true,
+                companyPending: true,
+                contacts: {
+                  orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+                  take: 1,
+                  select: { name: true, nickname: true },
+                },
+              },
+            },
+            contact: { select: { name: true, nickname: true } },
             messages: { orderBy: { timestamp: "asc" }, take: 200 },
           },
         })
@@ -69,6 +84,7 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
     db.wxChat.count({ where: { accountId: account.id, archived: false, muted: false, unread: { gt: 0 } } }),
     db.wxChat.count({ where: { accountId: account.id, archived: false, unread: { gt: 0 } } }),
     db.wxChat.count({ where: { accountId: account.id, archived: true } }),
+    customerOptions(user.tenantId),
   ]);
 
   if (activeChat && activeChat.unread > 0) {
@@ -76,6 +92,7 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
   }
 
   const canAi = can(user, "ai.use") && aiConfigured();
+  const canCreateCustomer = can(user, "customer.create");
 
   return (
     <WechatWorkspace
@@ -98,6 +115,8 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
       totalUnreadAny={totalUnreadAny}
       archivedCount={archivedCount}
       canAi={canAi}
+      canCreateCustomer={canCreateCustomer}
+      customerOptions={custOptions}
       quickReplies={quickReplies}
       chats={chats.map((c) => ({
         id: c.id,
@@ -131,7 +150,17 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
               muted: activeChat.muted,
               syncEnabled: activeChat.syncEnabled,
               customerId: activeChat.customerId,
-              customer: activeChat.customer,
+              customer: activeChat.customer
+                ? {
+                    id: activeChat.customer.id,
+                    name: activeChat.customer.name,
+                    country: activeChat.customer.country,
+                    grade: activeChat.customer.grade,
+                    companyPending: activeChat.customer.companyPending,
+                    contactName: activeChat.contact?.name ?? activeChat.customer.contacts[0]?.name ?? null,
+                    contactNickname: activeChat.contact?.nickname ?? activeChat.customer.contacts[0]?.nickname ?? null,
+                  }
+                : null,
               pinnedAt: activeChat.pinnedAt?.toISOString() ?? null,
               archived: activeChat.archived,
               messages: activeChat.messages.map((m) => ({

@@ -13,7 +13,12 @@ export default async function CompanyPage() {
     <>
       <PageHeader title="企业信息" description="企业名称会显示在顶栏和单据抬头上。" />
       <CompanyForm
-        defaults={{ name: tenant.name, defaultCurrency: tenant.defaultCurrency, timezone: tenant.timezone }}
+        defaults={{
+          name: tenant.name,
+          defaultCurrency: tenant.defaultCurrency,
+          timezone: tenant.timezone,
+          customerNameTemplate: tenant.customerNameTemplate ?? "",
+        }}
       />
     </>
   );

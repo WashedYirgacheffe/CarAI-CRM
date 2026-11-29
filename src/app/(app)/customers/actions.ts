@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma, tenantDb } from "@/server/db";
@@ -20,7 +21,7 @@ import { deleteCustomers, releaseCustomers, transferCustomers } from "@/server/c
 
 export type { DuplicateHit };
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
-import { dayRange, extractDomain, normalizeCompanyName, parseLocalInput } from "@/lib/crm";
+import { dayRange, extractDomain, normalizeCompanyName, normalizeGrade, parseLocalInput } from "@/lib/crm";
 import type { Permission } from "@/lib/permissions";
 
 const opt = z.string().trim().max(500).optional().transform((v) => v || null);
@@ -51,7 +52,9 @@ export async function checkDuplicateAction(input: {
 // ── 新建 / 编辑 ──
 
 const customerSchema = z.object({
-  name: z.string().trim().min(2, "客户名称至少 2 个字").max(200),
+  name: z.string().trim().max(200).optional().default(""),
+  grade: opt.transform((v) => normalizeGrade(v)),
+  companyPending: z.string().optional().transform((v) => v === "on" || v === "true" || v === "1"),
   country: opt,
   website: opt,
   address: opt,
@@ -73,6 +76,7 @@ const customerSchema = z.object({
 
 const contactSchema = z.object({
   contactName: opt,
+  contactNickname: opt,
   contactTitle: opt,
   contactEmail: z
     .string()
@@ -82,6 +86,7 @@ const contactSchema = z.object({
     .pipe(z.email({ message: "邮箱格式不正确" }).nullable()),
   contactPhone: opt,
   contactWhatsapp: opt,
+  contactWechat: opt,
 });
 
 async function validRefs(user: CurrentUser, statusId: string | null, groupId: string | null) {
@@ -112,36 +117,59 @@ export async function createCustomerAction(_p: ActionState, fd: FormData): Promi
   const c = parsedContact.data;
   if (!(await validRefs(user, data.statusId, data.groupId))) return denied("状态或分组不存在");
 
-  const dup = await findDuplicates(user, { name: data.name, website: data.website, email: c.contactEmail });
+  // 展会先加人场景：允许暂不填公司名，以联系人姓名或称呼作为临时名称并标记 companyPending
+  const rawName = data.name.trim();
+  const fallbackContact = c.contactName || c.contactNickname || null;
+  const isPending = data.companyPending || (!rawName && !!fallbackContact);
+  let resolvedName = rawName;
+  if (isPending) {
+    if (!resolvedName) {
+      if (!fallbackContact) {
+        return { ok: false, fieldErrors: { contactName: ["暂不知道公司名时，请至少填写联系人姓名或称呼"] } };
+      }
+      resolvedName = fallbackContact;
+    }
+  } else if (resolvedName.length < 2) {
+    return { ok: false, fieldErrors: { name: ["公司名称至少 2 个字（如暂不知道，可勾选「暂不知道公司名」并填写联系人）"] } };
+  }
+
+  const dup = await findDuplicates(user, { name: isPending ? undefined : resolvedName, website: data.website, email: c.contactEmail });
   if (dup.length) return { ok: false, message: duplicateMessage(dup[0]) };
 
   const limit = await privateLimitReached(user, user.id, 1);
   if (limit) return denied(`私海客户已达上限（${limit} 个），请先把不跟进的客户放回公海`);
 
+  const nameKey = isPending
+    ? `pending:${randomUUID().slice(0, 8)}:${normalizeCompanyName(resolvedName)}`
+    : normalizeCompanyName(resolvedName);
+  const hasContact = Boolean(c.contactName || c.contactNickname || c.contactEmail || c.contactPhone || c.contactWhatsapp || c.contactWechat);
   const now = new Date();
   const customer = await prisma.customer.create({
     data: {
       ...data,
+      name: resolvedName,
+      companyPending: isPending,
       tenantId: user.tenantId,
-      nameKey: normalizeCompanyName(data.name),
+      nameKey,
       domain: extractDomain(data.website) ?? extractDomain(c.contactEmail),
       ownerId: user.id,
       assignedAt: now,
       createdById: user.id,
-      contacts:
-        c.contactName || c.contactEmail
-          ? {
-              create: {
-                tenantId: user.tenantId,
-                name: c.contactName ?? c.contactEmail!.split("@")[0],
-                title: c.contactTitle,
-                email: c.contactEmail,
-                phone: c.contactPhone,
-                whatsapp: c.contactWhatsapp,
-                isPrimary: true,
-              },
-            }
-          : undefined,
+      contacts: hasContact
+        ? {
+            create: {
+              tenantId: user.tenantId,
+              name: c.contactName ?? c.contactNickname ?? c.contactEmail?.split("@")[0] ?? resolvedName,
+              nickname: c.contactNickname,
+              title: c.contactTitle,
+              email: c.contactEmail,
+              phone: c.contactPhone,
+              whatsapp: c.contactWhatsapp,
+              wechat: c.contactWechat,
+              isPrimary: true,
+            },
+          }
+        : undefined,
     },
   });
   await logActivity({ tenantId: user.tenantId, customerId: customer.id, event: "created", content: "创建了客户", userId: user.id });
@@ -153,6 +181,8 @@ export async function createCustomerAction(_p: ActionState, fd: FormData): Promi
 
 const CUSTOMER_FIELD_LABELS: Record<string, string> = {
   name: "名称",
+  grade: "等级",
+  companyPending: "待补公司",
   country: "国家",
   website: "网站",
   address: "地址",
@@ -177,30 +207,51 @@ export async function updateCustomerAction(_p: ActionState, fd: FormData): Promi
   const data = parsed.data;
   if (!(await validRefs(user, data.statusId, data.groupId))) return denied("状态或分组不存在");
 
-  const dup = await findDuplicates(user, { name: data.name, website: data.website }, id);
+  const resolvedName = data.name.trim() || (data.companyPending ? found.customer.name : "");
+  if (!data.companyPending && resolvedName.length < 2) {
+    return { ok: false, fieldErrors: { name: ["公司名称至少 2 个字"] } };
+  }
+
+  const dup = await findDuplicates(user, { name: data.companyPending ? undefined : resolvedName, website: data.website }, id);
   if (dup.length) return { ok: false, message: duplicateMessage(dup[0]) };
 
+  const nameKey = data.companyPending
+    ? found.customer.nameKey.startsWith("pending:")
+      ? found.customer.nameKey
+      : `pending:${randomUUID().slice(0, 8)}:${normalizeCompanyName(resolvedName)}`
+    : normalizeCompanyName(resolvedName);
+
+  const nextData = { ...data, name: resolvedName };
   await tenantDb(user.tenantId).customer.updateMany({
     where: { id },
     data: {
-      ...data,
-      nameKey: normalizeCompanyName(data.name),
+      ...nextData,
+      nameKey,
       domain: extractDomain(data.website) ?? found.customer.domain,
     },
   });
-  const changed = diffFields(found.customer as unknown as Record<string, unknown>, data, CUSTOMER_FIELD_LABELS);
+  const changed = diffFields(found.customer as unknown as Record<string, unknown>, nextData, CUSTOMER_FIELD_LABELS);
   if (Object.keys(changed).length) {
     await audit(user, {
       action: "update",
       entity: "customer",
       entityId: id,
-      entityName: data.name,
-      summary: `修改了客户「${data.name}」的 ${Object.keys(changed).join("、")}`,
+      entityName: resolvedName,
+      summary: `修改了客户「${resolvedName}」的 ${Object.keys(changed).join("、")}`,
       detail: changed,
     });
   }
   revalidateCustomers(id);
   return { ok: true, message: "已保存" };
+}
+
+export async function setGradeAction(id: string, grade: string | null): Promise<ActionState> {
+  const user = await requireUser();
+  const found = await getCustomerForUser(user, id);
+  if (!found?.access.edit) return denied();
+  await tenantDb(user.tenantId).customer.updateMany({ where: { id }, data: { grade: normalizeGrade(grade) } });
+  revalidateCustomers(id);
+  return { ok: true };
 }
 
 export async function setStarAction(id: string, star: number): Promise<ActionState> {
@@ -410,6 +461,7 @@ const contactFormSchema = z.object({
   id: z.string().optional(),
   customerId: z.string().min(1),
   name: z.string().trim().min(1, "请填写姓名").max(100),
+  nickname: opt,
   title: opt,
   email: z
     .string()
@@ -419,6 +471,7 @@ const contactFormSchema = z.object({
     .pipe(z.email({ message: "邮箱格式不正确" }).nullable()),
   phone: opt,
   whatsapp: opt,
+  wechat: opt,
   remark: opt,
   isPrimary: z.string().optional().transform((v) => v === "on"),
 });

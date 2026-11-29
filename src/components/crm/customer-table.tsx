@@ -13,8 +13,8 @@ import { NativeSelect } from "@/components/native-select";
 import { runAction } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
 import { HeroText, setHero } from "@/lib/nav-hero";
-import { formatDate, relativeDays } from "@/lib/crm";
-import { CountryLabel, StarRating, StatusBadge, Tags } from "@/components/crm/bits";
+import { formatCustomerRemark, formatDate, relativeDays } from "@/lib/crm";
+import { CopyRemarkButton, CountryLabel, GradeBadge, PendingCompanyBadge, StarRating, StatusBadge, Tags } from "@/components/crm/bits";
 import { CustomerForm, type CustomerOptionsProp } from "@/components/crm/customer-form";
 import { assignPoolCustomersAction, claimCustomersAction, releaseCustomersAction, transferCustomersAction } from "@/app/(app)/customers/actions";
 import type { CustomerRow } from "@/server/customer-list";
@@ -59,6 +59,7 @@ export function CustomerTable({
   perms,
   title,
   total,
+  nameTemplate,
   toolbar,
   footer,
 }: {
@@ -71,12 +72,14 @@ export function CustomerTable({
   options?: CustomerOptionsProp;
   title: string;
   total: number;
+  nameTemplate?: string | null;
   toolbar?: React.ReactNode;
   footer?: React.ReactNode;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<BatchDialog>(null);
   const [busy, setBusy] = useState(false);
+  const [remarkView, setRemarkView] = useState(false);
   const ids = [...selected].filter((id) => rows.some((r) => r.id === id));
   const allChecked = rows.length > 0 && ids.length === rows.length;
   const now = new Date();
@@ -164,25 +167,53 @@ export function CustomerTable({
           </div>
         )}
         {toolbar}
+        <Button
+          type="button"
+          size="sm"
+          variant={remarkView ? "secondary" : "outline"}
+          onClick={() => setRemarkView((v) => !v)}
+          title="切换为「等级. 国家-公司-全名-称呼」完整识别名视图"
+          className="hidden h-8 text-xs sm:inline-flex"
+        >
+          {remarkView ? "完整识别名" : "备注名视图"}
+        </Button>
       </div>
 
       <MobileList empty={mode === "mine" ? "没有符合条件的客户" : "公海里暂时没有客户"}>
         {rows.map((r) => {
           const overdue = r.nextFollowAt && new Date(r.nextFollowAt) < now;
           const poolDays = r.poolDueAt ? Math.ceil((new Date(r.poolDueAt).getTime() - now.getTime()) / 86_400_000) : null;
+          const remarkTitle = formatCustomerRemark(
+            {
+              grade: r.grade,
+              country: r.country,
+              company: r.name,
+              companyPending: r.companyPending,
+              contactName: r.contactName,
+              nickname: r.contactNickname,
+            },
+            nameTemplate,
+          );
           return (
             <MobileCard
               key={r.id}
               href={`/customers/${r.id}`}
-              title={r.name}
+              title={remarkView ? remarkTitle : r.name}
               hero={{ key: `cust:${r.id}`, name: r.name }}
-              aside={<StatusBadge name={r.statusName} color={r.statusColor} />}
+              aside={
+                <span className="flex items-center gap-1">
+                  <GradeBadge value={r.grade} />
+                  {r.companyPending && <PendingCompanyBadge />}
+                  <StatusBadge name={r.statusName} color={r.statusColor} />
+                </span>
+              }
               sub={
                 <span className="flex items-center gap-2">
                   <CountryLabel code={r.country} />
                   {r.contactName && (
                     <span className="truncate">
                       · {r.contactName}
+                      {r.contactNickname && r.contactNickname !== r.contactName ? `（${r.contactNickname}）` : ""}
                       {r.contactCount > 1 && ` 等 ${r.contactCount} 人`}
                     </span>
                   )}
@@ -266,25 +297,58 @@ export function CustomerTable({
             {rows.map((r) => {
               const overdue = r.nextFollowAt && new Date(r.nextFollowAt) < now;
               const poolDays = r.poolDueAt ? Math.ceil((new Date(r.poolDueAt).getTime() - now.getTime()) / 86_400_000) : null;
+              const fullRemark = formatCustomerRemark(
+                {
+                  grade: r.grade,
+                  country: r.country,
+                  company: r.name,
+                  companyPending: r.companyPending,
+                  contactName: r.contactName,
+                  nickname: r.contactNickname,
+                },
+                nameTemplate,
+              );
               return (
-                <TableRow key={r.id} data-state={selected.has(r.id) ? "selected" : undefined}>
+                <TableRow key={r.id} data-state={selected.has(r.id) ? "selected" : undefined} className="group">
                   <TableCell>
                     <Checkbox aria-label={`选择 ${r.name}`} checked={selected.has(r.id)} onCheckedChange={(v) => toggle(r.id, !!v)} />
                   </TableCell>
-                  <TableCell className="max-w-72">
-                    <Link
-                      href={`/customers/${r.id}`}
-                      onClick={(e) => setHero({ key: `cust:${r.id}`, name: r.name }, "all", e.currentTarget)}
-                      className="font-medium hover:text-primary hover:underline"
-                    >
-                      <HeroText heroKey={`cust:${r.id}`} className="inline-block align-top [text-decoration:inherit]">
-                        {r.name}
-                      </HeroText>
-                    </Link>
-                    <div className="mt-1 flex flex-wrap items-center gap-2">
-                      <StarRating value={r.star} />
-                      {r.groupName && <span className="text-xs text-muted-foreground">{r.groupName}</span>}
-                      <Tags tags={r.tags} max={2} />
+                  <TableCell className="max-w-80">
+                    <div className="flex items-start gap-1.5">
+                      {!remarkView && <GradeBadge value={r.grade} className="mt-0.5 shrink-0" />}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <Link
+                            href={`/customers/${r.id}`}
+                            onClick={(e) => setHero({ key: `cust:${r.id}`, name: r.name }, "all", e.currentTarget)}
+                            className={cn("font-medium hover:text-primary hover:underline", remarkView && "font-mono text-[13px]")}
+                            title={fullRemark}
+                          >
+                            <HeroText heroKey={`cust:${r.id}`} className="inline-block align-top [text-decoration:inherit]">
+                              {remarkView ? fullRemark : r.name}
+                            </HeroText>
+                          </Link>
+                          {r.companyPending && <PendingCompanyBadge />}
+                          <CopyRemarkButton
+                            text={fullRemark}
+                            size="icon"
+                            className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                          />
+                        </div>
+                        {!remarkView && (r.contactName || r.contactNickname) && (
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {r.contactName}
+                            {r.contactNickname && r.contactNickname !== r.contactName ? ` · 称呼 ${r.contactNickname}` : ""}
+                            {r.contactWechat ? ` · 微信 ${r.contactWechat}` : ""}
+                            {r.contactCount > 1 && ` 等 ${r.contactCount} 人`}
+                          </div>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          <StarRating value={r.star} />
+                          {r.groupName && <span className="text-xs text-muted-foreground">{r.groupName}</span>}
+                          <Tags tags={r.tags} max={2} />
+                        </div>
+                      </div>
                     </div>
                   </TableCell>
                   <TableCell>
@@ -297,8 +361,15 @@ export function CustomerTable({
                     {r.contactName ? (
                       <div className="truncate">
                         {r.contactName}
+                        {r.contactNickname && r.contactNickname !== r.contactName && (
+                          <span className="ml-1 text-xs text-muted-foreground">({r.contactNickname})</span>
+                        )}
                         {r.contactCount > 1 && <span className="text-xs text-muted-foreground"> 等 {r.contactCount} 人</span>}
-                        {r.contactEmail && <div className="truncate text-xs text-muted-foreground">{r.contactEmail}</div>}
+                        {(r.contactWechat || r.contactEmail) && (
+                          <div className="truncate text-xs text-muted-foreground">
+                            {r.contactWechat ? `微信: ${r.contactWechat}` : r.contactEmail}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <span className="text-muted-foreground">—</span>

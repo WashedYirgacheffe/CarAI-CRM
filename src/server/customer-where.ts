@@ -17,12 +17,31 @@ export function customerFilterWhere(f: SegmentFilters, tz: string, now = new Dat
       OR: [
         { name: contains },
         { domain: contains },
-        { contacts: { some: { OR: [{ name: contains }, { email: contains }, { phone: contains }, { whatsapp: contains }] } } },
+        {
+          contacts: {
+            some: {
+              OR: [
+                { name: contains },
+                { nickname: contains },
+                { email: contains },
+                { phone: contains },
+                { whatsapp: contains },
+                { wechat: contains },
+              ],
+            },
+          },
+        },
+        { wxChats: { some: { OR: [{ remark: contains }, { name: contains }, { wechatNo: contains }] } } },
       ],
     });
   }
   if (f.status) and.push({ statusId: f.status });
   if (f.group) and.push({ groupId: f.group });
+  if (f.grade) {
+    if (f.grade === "NONE") and.push({ grade: null });
+    else and.push({ grade: f.grade });
+  }
+  if (f.pending === "1") and.push({ companyPending: true });
   if (f.star) and.push({ star: Number(f.star) });
   if (f.country) and.push({ country: f.country });
   if (f.tag) and.push({ tags: { has: f.tag } });

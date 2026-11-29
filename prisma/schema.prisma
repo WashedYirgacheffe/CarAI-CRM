@@ -53,6 +53,8 @@ model Tenant {
   approvalDelete        Boolean  @default(false)
   /// 转移客户给别人要审批
   approvalTransfer      Boolean  @default(false)
+  /// 客户标准档案名 / 微信备注模板（空 = 默认模板：{grade}. {countryCn} {countryCode}-{company}-{contactName}-{nickname}）
+  customerNameTemplate  String?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
@@ -271,6 +273,10 @@ model Customer {
   name            String
   /// 规范化名称（小写、去空格和标点、去公司后缀），企业内唯一，用于防撞单
   nameKey         String
+  /// 客户等级：S / A / B / C / D（可为空）
+  grade           String?
+  /// 暂不知道公司名（展会先加微信/联系人建档，后续补全真实公司名）
+  companyPending  Boolean   @default(false)
   country         String?
   website         String?
   /// 官网或邮箱域名，用于查重和邮件自动匹配
@@ -337,6 +343,7 @@ model Customer {
 
   @@unique([tenantId, nameKey])
   @@index([tenantId, ownerId])
+  @@index([tenantId, grade])
   @@index([tenantId, domain])
   @@index([tenantId, poolDueAt])
 }
@@ -378,6 +385,8 @@ model Contact {
   tenantId   String
   customerId String
   name       String
+  /// 常用称呼 / 微信昵称 / 简称（如 Taryn McLaren -> Taryn）
+  nickname   String?
   title      String?
   email      String?
   phone      String?

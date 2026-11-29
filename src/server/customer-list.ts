@@ -13,12 +13,14 @@ export type CustomerFilters = {
   q: string;
   status: string;
   group: string;
+  grade: string;
   star: string;
   country: string;
   tag: string;
   owner: string;
   follow: string;
   idle: string;
+  pending: string;
   /** 当前选中的客群 */
   seg: string;
   page: number;
@@ -31,12 +33,14 @@ export function parseFilters(sp: SearchParams): CustomerFilters {
     q: one(sp.q),
     status: one(sp.status),
     group: one(sp.group),
+    grade: one(sp.grade),
     star: one(sp.star),
     country: one(sp.country),
     tag: one(sp.tag),
     owner: one(sp.owner),
     follow: one(sp.follow),
     idle: one(sp.idle),
+    pending: one(sp.pending),
     seg: one(sp.seg),
     page: Math.max(1, Number(one(sp.page)) || 1),
   };
@@ -75,6 +79,8 @@ export async function listCustomers(user: CurrentUser, f: CustomerFilters, mode:
       select: {
         id: true,
         name: true,
+        grade: true,
+        companyPending: true,
         country: true,
         star: true,
         tags: true,
@@ -92,7 +98,7 @@ export async function listCustomers(user: CurrentUser, f: CustomerFilters, mode:
         contacts: {
           orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
           take: 1,
-          select: { name: true, email: true },
+          select: { name: true, nickname: true, email: true, wechat: true },
         },
         _count: { select: { contacts: true } },
       },
@@ -105,6 +111,8 @@ export async function listCustomers(user: CurrentUser, f: CustomerFilters, mode:
     rows: rows.map((r) => ({
       id: r.id,
       name: r.name,
+      grade: r.grade,
+      companyPending: r.companyPending,
       country: r.country,
       star: r.star,
       tags: r.tags,
@@ -113,7 +121,9 @@ export async function listCustomers(user: CurrentUser, f: CustomerFilters, mode:
       groupName: r.group?.name ?? null,
       ownerName: r.owner?.name ?? null,
       contactName: r.contacts[0]?.name ?? null,
+      contactNickname: r.contacts[0]?.nickname ?? null,
       contactEmail: r.contacts[0]?.email ?? null,
+      contactWechat: r.contacts[0]?.wechat ?? null,
       contactCount: r._count.contacts,
       lastContactAt: r.lastContactAt?.toISOString() ?? null,
       nextFollowAt: r.nextFollowAt?.toISOString() ?? null,
@@ -131,14 +141,15 @@ export type CustomerRow = Awaited<ReturnType<typeof listCustomers>>["rows"][numb
 /** 筛选下拉需要的选项 */
 export async function customerOptions(tenantId: string) {
   const db = tenantDb(tenantId);
-  const [statuses, groups] = await Promise.all([
+  const [statuses, groups, tenant] = await Promise.all([
     db.customerStatus.findMany({ orderBy: { sort: "asc" }, select: { id: true, name: true, color: true } }),
     db.customerGroup.findMany({
       orderBy: [{ sort: "asc" }, { name: "asc" }],
       select: { id: true, name: true, parentId: true },
     }),
+    db.tenant.findFirst({ where: { id: tenantId }, select: { customerNameTemplate: true } }),
   ]);
-  return { statuses, groups: flattenGroups(groups) };
+  return { statuses, groups: flattenGroups(groups), nameTemplate: tenant?.customerNameTemplate ?? null };
 }
 
 /** 分组树拍平成带缩进的选项列表 */

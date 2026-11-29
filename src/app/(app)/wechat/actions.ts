@@ -266,15 +266,40 @@ export async function searchCustomersForWechatAction(query: string) {
       ? {
           OR: [
             { name: { contains: q, mode: "insensitive" } },
-            { contacts: { some: { OR: [{ name: { contains: q, mode: "insensitive" } }, { wechat: { contains: q, mode: "insensitive" } }] } } },
+            {
+              contacts: {
+                some: {
+                  OR: [
+                    { name: { contains: q, mode: "insensitive" } },
+                    { nickname: { contains: q, mode: "insensitive" } },
+                    { wechat: { contains: q, mode: "insensitive" } },
+                  ],
+                },
+              },
+            },
           ],
         }
       : {},
     orderBy: { updatedAt: "desc" },
     take: 20,
-    select: { id: true, name: true, country: true },
+    select: {
+      id: true,
+      name: true,
+      country: true,
+      grade: true,
+      companyPending: true,
+      contacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }], take: 1, select: { name: true, nickname: true } },
+    },
   });
-  return rows;
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    country: r.country,
+    grade: r.grade,
+    companyPending: r.companyPending,
+    contactName: r.contacts[0]?.name ?? null,
+    contactNickname: r.contacts[0]?.nickname ?? null,
+  }));
 }
 
 export async function draftWechatReplyAction(chatId: string, instruction?: string) {
