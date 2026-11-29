@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/native-select";
 import { cn } from "@/lib/utils";
-import { COUNTRIES } from "@/lib/crm";
+import { COUNTRIES, CUSTOMER_GRADES, GRADE_META } from "@/lib/crm";
 import { CUSTOMER_FILTER_KEYS, FOLLOW_OPTIONS } from "@/lib/segments";
 import type { CustomerOptionsProp } from "@/components/crm/customer-form";
 
@@ -36,7 +36,7 @@ export function CustomerFilters({
   const autoSubmit = (e: React.ChangeEvent<HTMLSelectElement>) => e.currentTarget.form?.requestSubmit();
   const v = (k: string) => String(filters[k] ?? "");
   const active = CUSTOMER_FILTER_KEYS.some((k) => v(k));
-  const panelKeys = ["status", "group", "star", "country", "owner", "idle", ...(showFollow ? ["follow"] : [])];
+  const panelKeys = ["status", "group", "grade", "star", "country", "owner", "idle", "pending", ...(showFollow ? ["follow"] : [])];
   const panelCount = panelKeys.filter((k) => v(k)).length;
   const [open, setOpen] = useState(panelCount > 0);
   const sel = "h-8 w-auto text-[13px]";
@@ -48,7 +48,7 @@ export function CustomerFilters({
         <button type="submit" className="absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="搜索">
           <Search className="size-4" />
         </button>
-        <Input name="q" defaultValue={v("q")} placeholder="公司名 / 联系人 / 邮箱 / 电话" className="h-8 pl-8 text-[13px]" />
+        <Input name="q" defaultValue={v("q")} placeholder="公司 / 联系人 / 称呼 / 微信 / 邮箱" className="h-8 pl-8 text-[13px]" />
       </div>
       <Button type="button" size="sm" variant={open ? "secondary" : "outline"} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <SlidersHorizontal />
@@ -78,6 +78,15 @@ export function CustomerFilters({
               {"　".repeat(g.depth) + g.name}
             </option>
           ))}
+        </NativeSelect>
+        <NativeSelect name="grade" defaultValue={v("grade")} onChange={autoSubmit} className={sel} aria-label="等级">
+          <option value="">全部等级</option>
+          {CUSTOMER_GRADES.map((g) => (
+            <option key={g} value={g}>
+              {GRADE_META[g].label}
+            </option>
+          ))}
+          <option value="NONE">未分级</option>
         </NativeSelect>
         <NativeSelect name="star" defaultValue={v("star")} onChange={autoSubmit} className={sel} aria-label="星级">
           <option value="">全部星级</option>
@@ -115,6 +124,10 @@ export function CustomerFilters({
             ))}
           </NativeSelect>
         )}
+        <NativeSelect name="pending" defaultValue={v("pending")} onChange={autoSubmit} className={sel} aria-label="公司信息">
+          <option value="">全部客户</option>
+          <option value="1">仅看待补公司</option>
+        </NativeSelect>
         <label className="flex items-center gap-1 text-[13px] text-muted-foreground">
           <Input
             name="idle"

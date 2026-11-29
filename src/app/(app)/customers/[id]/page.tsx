@@ -285,6 +285,8 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
       customer={{
         id: customer.id,
         name: customer.name,
+        grade: customer.grade,
+        companyPending: customer.companyPending,
         country: customer.country,
         website: customer.website,
         domain: customer.domain,
@@ -319,10 +321,12 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
       contacts={contacts.map((c) => ({
         id: c.id,
         name: c.name,
+        nickname: c.nickname,
         title: c.title,
         email: c.email,
         phone: c.phone,
         whatsapp: c.whatsapp,
+        wechat: c.wechat,
         remark: c.remark,
         isPrimary: c.isPrimary,
       }))}

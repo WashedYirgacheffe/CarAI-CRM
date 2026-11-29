@@ -61,6 +61,7 @@ export default async function CustomersPage({ searchParams }: PageProps<"/custom
             members={members}
             title={title}
             total={list.total}
+            nameTemplate={options.nameTemplate}
             perms={{
               transfer: can(user, "customer.transfer"),
               release: can(user, "customer.edit"),

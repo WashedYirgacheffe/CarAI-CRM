@@ -63,6 +63,7 @@ export default async function PoolPage({ searchParams }: PageProps<"/customers/p
             members={members}
             title={title}
             total={list.total}
+            nameTemplate={options.nameTemplate}
             perms={{ claim: can(user, "pool.claim"), assign: can(user, "pool.assign") }}
             toolbar={<CustomerFilters action="/customers/pool" filters={filters} options={options} showFollow={false} />}
             footer={

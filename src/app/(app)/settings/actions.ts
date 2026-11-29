@@ -34,6 +34,12 @@ const companySchema = z.object({
   name: z.string().trim().min(2, "企业名称至少 2 个字").max(100),
   defaultCurrency: z.enum(["USD", "EUR", "CNY", "GBP", "JPY", "AUD", "CAD", "HKD"]),
   timezone: z.string().min(1),
+  customerNameTemplate: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .transform((v) => v || null),
 });
 
 export async function updateCompanyAction(_p: ActionState, fd: FormData): Promise<ActionState> {

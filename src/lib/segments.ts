@@ -1,5 +1,5 @@
 /** 客户列表 / 客群共用的筛选字段（与 URL 参数同名） */
-export const CUSTOMER_FILTER_KEYS = ["q", "status", "group", "star", "country", "tag", "owner", "follow", "idle"] as const;
+export const CUSTOMER_FILTER_KEYS = ["q", "status", "group", "grade", "star", "country", "tag", "owner", "follow", "idle", "pending"] as const;
 
 export type CustomerFilterKey = (typeof CUSTOMER_FILTER_KEYS)[number];
 export type SegmentFilters = Partial<Record<CustomerFilterKey, string>>;

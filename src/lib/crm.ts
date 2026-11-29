@@ -1,5 +1,167 @@
 // CRM 共用常量与工具（前后端通用，不依赖服务端模块）
 
+export const CUSTOMER_GRADES = ["S", "A", "B", "C", "D"] as const;
+export type CustomerGrade = (typeof CUSTOMER_GRADES)[number];
+
+export const GRADE_META: Record<CustomerGrade, { label: string; badge: string }> = {
+  S: {
+    label: "S 级",
+    badge: "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-900",
+  },
+  A: {
+    label: "A 级",
+    badge: "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-900",
+  },
+  B: {
+    label: "B 级",
+    badge: "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-900",
+  },
+  C: {
+    label: "C 级",
+    badge: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900",
+  },
+  D: {
+    label: "D 级",
+    badge: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/60 dark:text-slate-200 dark:border-slate-700",
+  },
+};
+
+export function normalizeGrade(v: string | null | undefined): CustomerGrade | null {
+  if (!v) return null;
+  const u = v.trim().toUpperCase();
+  return (CUSTOMER_GRADES as readonly string[]).includes(u) ? (u as CustomerGrade) : null;
+}
+
+export const DEFAULT_CUSTOMER_NAME_TEMPLATE = "{grade}. {countryCn} {countryCode}-{company}-{contactName}-{nickname}";
+
+export type CustomerRemarkFields = {
+  grade?: string | null;
+  country?: string | null;
+  company?: string | null;
+  companyPending?: boolean;
+  contactName?: string | null;
+  nickname?: string | null;
+};
+
+/**
+ * 按模板拼装客户标准识别名 / 微信备注。
+ * 默认格式示例：D. 澳大利亚 AU-WERK AESTHETICS-Taryn McLaren-Taryn
+ * 空字段自动省略，不会出现多余分隔符或重复人名。
+ */
+export function formatCustomerRemark(fields: CustomerRemarkFields, template?: string | null): string {
+  const grade = normalizeGrade(fields.grade) ?? "";
+  const countryCode = fields.country?.trim().toUpperCase() || "";
+  const countryCn = countryCode ? countryName(countryCode) : "";
+  const rawCompany = fields.companyPending ? "" : (fields.company?.trim() ?? "");
+  const contactName = fields.contactName?.trim() ?? "";
+  const rawNickname = fields.nickname?.trim() ?? "";
+  // 称呼与全名相同时避免重复（如 -Taryn-Taryn）
+  const nickname =
+    rawNickname && rawNickname.toLowerCase() !== contactName.toLowerCase() && rawNickname.toLowerCase() !== rawCompany.toLowerCase()
+      ? rawNickname
+      : "";
+
+  const tpl = template?.trim();
+  if (!tpl || tpl === DEFAULT_CUSTOMER_NAME_TEMPLATE) {
+    const countryPart = countryCn && countryCode && countryCn !== countryCode ? `${countryCn} ${countryCode}` : countryCn || countryCode;
+    const prefix = [grade ? `${grade}.` : "", countryPart].filter(Boolean).join(" ");
+    const segments = [prefix, rawCompany, contactName, nickname].filter(Boolean);
+    if (segments.length) return segments.join("-");
+    return fields.company?.trim() || contactName || rawNickname || "";
+  }
+
+  // 自定义模板：替换变量后清理多余的空白与连接符
+  const map: Record<string, string> = {
+    grade,
+    countryCn,
+    countryCode,
+    company: rawCompany,
+    contactName,
+    nickname,
+  };
+  let out = tpl.replace(/\{(grade|countryCn|countryCode|company|contactName|nickname)\}/g, (_, k: string) => map[k] ?? "");
+  // 清理因变量为空产生的孤立前缀点（如 ". " 开头）与连续连接符
+  out = out
+    .replace(/^\s*[.,、:：\-\s]+/, "")
+    .replace(/\s*[-–—]\s*(?=[-–—])/g, "-")
+    .replace(/[-–—]{2,}/g, "-")
+    .replace(/\s{2,}/g, " ")
+    .replace(/[\s\-–—.,、:：]+$/, "")
+    .trim();
+  return out || fields.company?.trim() || contactName || rawNickname || "";
+}
+
+/** 按中文名或两位国家码反查国家 ISO 码 */
+export function matchCountryCode(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  const upper = t.toUpperCase();
+  if (COUNTRY_MAP.has(upper)) return upper;
+  // 如 "澳大利亚 AU" 或 "AU 澳大利亚"
+  const codeMatch = t.match(/(?:^|[\s(/（])([A-Z]{2})(?:$|[\s)）])/);
+  if (codeMatch && COUNTRY_MAP.has(codeMatch[1])) return codeMatch[1];
+  for (const [code, name] of COUNTRY_TABLE) {
+    if (t === name || t.includes(name)) return code;
+  }
+  return null;
+}
+
+export type ParsedCustomerRemark = {
+  grade: CustomerGrade | null;
+  country: string | null;
+  company: string | null;
+  contactName: string | null;
+  nickname: string | null;
+};
+
+/**
+ * 解析外贸常见微信备注 / 档案名，例如：
+ * "D. 澳大利亚 AU-WERK AESTHETICS-Taryn McLaren-Taryn"
+ * → { grade: "D", country: "AU", company: "WERK AESTHETICS", contactName: "Taryn McLaren", nickname: "Taryn" }
+ */
+export function parseCustomerRemark(raw: string): ParsedCustomerRemark {
+  let text = raw.trim();
+  if (!text) return { grade: null, country: null, company: null, contactName: null, nickname: null };
+
+  let grade: CustomerGrade | null = null;
+  const gradeMatch = text.match(/^([SABCDsabcd])\s*[.、:：\-\s]\s*(.+)$/);
+  if (gradeMatch) {
+    grade = normalizeGrade(gradeMatch[1]);
+    text = gradeMatch[2].trim();
+  }
+
+  const parts = text
+    .split(/\s*[-–—]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let country: string | null = null;
+  if (parts.length > 0) {
+    const matched = matchCountryCode(parts[0]);
+    if (matched) {
+      country = matched;
+      parts.shift();
+    }
+  }
+
+  let company: string | null = null;
+  let contactName: string | null = null;
+  let nickname: string | null = null;
+
+  if (parts.length >= 3) {
+    company = parts[0];
+    contactName = parts[1];
+    nickname = parts.slice(2).join("-");
+  } else if (parts.length === 2) {
+    company = parts[0];
+    contactName = parts[1];
+  } else if (parts.length === 1) {
+    contactName = parts[0];
+  }
+
+  return { grade, country, company, contactName, nickname };
+}
+
 export const CUSTOMER_SOURCES = [
   "阿里巴巴国际站",
   "中国制造网",

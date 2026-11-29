@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Star } from "@/components/icons";
+import { toast } from "sonner";
+import { Check, Copy, Star } from "@/components/icons";
 import { cn } from "@/lib/utils";
-import { STATUS_COLORS, countryName } from "@/lib/crm";
+import { CUSTOMER_GRADES, GRADE_META, STATUS_COLORS, countryName, normalizeGrade, type CustomerGrade } from "@/lib/crm";
 
 export function StatusBadge({ name, color, className }: { name?: string | null; color?: string | null; className?: string }) {
   if (!name) return <span className="text-muted-foreground">—</span>;
@@ -90,5 +91,123 @@ export function Tags({ tags, max = 3 }: { tags: string[]; max?: number }) {
       ))}
       {tags.length > max && <span className="text-xs text-muted-foreground">+{tags.length - max}</span>}
     </span>
+  );
+}
+
+/** 客户等级徽章（S / A / B / C / D）。传 onChange 时可点击快速切换 */
+export function GradeBadge({
+  value,
+  onChange,
+  className,
+}: {
+  value?: string | null;
+  onChange?: (next: CustomerGrade | null) => Promise<unknown> | void;
+  className?: string;
+}) {
+  const [optimistic, setOptimistic] = useState<CustomerGrade | null | undefined>(undefined);
+  const [, start] = useTransition();
+  const current = optimistic !== undefined ? optimistic : normalizeGrade(value);
+
+  if (!onChange) {
+    if (!current) return null;
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] leading-none font-semibold whitespace-nowrap",
+          GRADE_META[current].badge,
+          className,
+        )}
+        title={`客户等级：${GRADE_META[current].label}`}
+      >
+        {current}
+      </span>
+    );
+  }
+
+  return (
+    <span className={cn("inline-flex items-center gap-0.5", className)} role="group" aria-label="客户等级">
+      {CUSTOMER_GRADES.map((g) => {
+        const active = current === g;
+        return (
+          <button
+            key={g}
+            type="button"
+            aria-pressed={active}
+            title={active ? `取消 ${g} 级` : `设为 ${g} 级`}
+            onClick={() => {
+              const next = active ? null : g;
+              setOptimistic(next);
+              start(async () => {
+                await onChange(next);
+                setOptimistic(undefined);
+              });
+            }}
+            className={cn(
+              "inline-flex h-5 min-w-5 cursor-pointer items-center justify-center rounded border px-1 text-[11px] font-semibold transition-colors",
+              active ? GRADE_META[g].badge : "border-transparent text-muted-foreground/60 hover:border-border hover:text-foreground",
+            )}
+          >
+            {g}
+          </button>
+        );
+      })}
+    </span>
+  );
+}
+
+/** 展会先加人、尚未补全公司名时的提示徽章 */
+export function PendingCompanyBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] leading-none font-medium whitespace-nowrap text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300",
+        className,
+      )}
+    >
+      待补公司
+    </span>
+  );
+}
+
+/** 一键复制标准客户识别名 / 微信备注 */
+export function CopyRemarkButton({
+  text,
+  label = "复制备注",
+  size = "xs",
+  className,
+}: {
+  text: string;
+  label?: string;
+  size?: "xs" | "icon";
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  if (!text) return null;
+  const copy = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      toast.success("已复制微信备注", { description: text });
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error("复制失败，请手动复制");
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      title={`复制微信备注：${text}`}
+      className={cn(
+        "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-background/80 text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground",
+        size === "icon" ? "size-6 justify-center" : "px-2 py-0.5 text-xs",
+        className,
+      )}
+    >
+      {copied ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+      {size === "xs" && <span>{copied ? "已复制" : label}</span>}
+    </button>
   );
 }
