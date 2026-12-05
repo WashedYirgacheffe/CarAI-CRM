@@ -104,6 +104,7 @@ export const Mail = icon("mail");
 export const Maximize2 = icon("expand");
 export const MessageCircle = icon("message");
 export const MessagesSquare = icon("thread");
+export const Mic = icon("mic");
 export const Minimize2 = icon("shrink");
 export const MoreHorizontal = icon("more");
 export const MoreHorizontalIcon = icon("more");

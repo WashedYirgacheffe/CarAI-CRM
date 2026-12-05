@@ -7,6 +7,7 @@ import * as winAdapter from "./win.js";
 import * as macAdapter from "./mac.js";
 import { detectCipherSpec, prepareDecryptedDb, readLocalWechatHistory } from "./db-reader.js";
 import { scanWechatKeys } from "./key-scanner.js";
+import { scanMacWechatKeys } from "./mac-key-scanner.js";
 import {
   decodeWechatDatBuffer,
   detectAccountXorKey,
@@ -257,20 +258,37 @@ export class WechatBridge {
       lastSyncAt: this.lastSyncAt,
       lastError: this.lastError,
       autoSync: cfg.autoSync,
+      fullDiskAccess: det.fullDiskAccess ?? true,
+      accessibilityGranted: det.accessibilityGranted ?? true,
+      xcodeCliInstalled: det.xcodeCliInstalled ?? true,
+      sipEnabled: det.sipEnabled ?? false,
     };
   }
 
+  async openSystemSettings(pane = "fullDisk") {
+    if (process.platform !== "darwin") return { ok: false, error: "仅 macOS 支持打开系统隐私设置" };
+    return macAdapter.openSystemSettings(pane);
+  }
+
   async extractKey() {
-    if (process.platform !== "win32") {
+    const det = await this.detectCached(true);
+    let res;
+    if (process.platform === "win32") {
+      res = await scanWechatKeys(det);
+    } else if (process.platform === "darwin") {
+      res = await scanMacWechatKeys(det);
+    } else {
       return {
         ok: false,
-        error: "Mac 暂不支持自动连接，请在高级设置中配置。",
+        error: `暂不支持当前系统 (${process.platform}) 自动提取密钥，请在高级设置中配置。`,
       };
     }
-    const det = await this.detectCached(true);
-    const res = await scanWechatKeys(det);
     if (res.ok) {
-      saveLocalConfig({ dbKey: res.dbKey, keyMap: res.keyMap });
+      saveLocalConfig({
+        dbKey: res.dbKey,
+        keyMap: res.keyMap,
+        ...(res.imgAesKey ? { imgAesKey: res.imgAesKey } : {}),
+      });
       this.lastError = null;
       this.onChange();
       const synced = await this.syncNow({ silent: true });
@@ -287,10 +305,50 @@ export class WechatBridge {
   }
 
   async saveConfig(patch) {
-    if (patch.dbKey && String(patch.dbKey).trim()) {
-      const clean = String(patch.dbKey).trim().replace(/^x'|'$/gi, "").replace(/^0x/i, "");
+    // 支持直接粘贴多库 keys.json（兼容 wcdb-key-tool / wx-cli / chatlog 导出格式）
+    const rawKeyInput = typeof patch.dbKey === "string" ? patch.dbKey.trim() : "";
+    if (rawKeyInput && rawKeyInput.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawKeyInput);
+        const source = parsed && typeof parsed.keys === "object" && !Array.isArray(parsed.keys) ? parsed.keys : parsed;
+        const normalizedMap = {};
+        if (source && typeof source === "object" && !Array.isArray(source)) {
+          for (const [k, v] of Object.entries(source)) {
+            const rawVal = typeof v === "string" ? v : v && typeof v === "object" ? (v.enc_key || v.key || v.raw_key || "") : "";
+            const clean = String(rawVal || "").trim().replace(/^x'|'$/gi, "").replace(/^0x/i, "");
+            if (/^[0-9a-f]{64}$/i.test(clean)) {
+              const normRel = String(k).replace(/\\/g, "/").replace(/^.*db_storage\//i, "").replace(/^\/+/, "");
+              normalizedMap[normRel] = clean.toLowerCase();
+            }
+          }
+        }
+        const entries = Object.entries(normalizedMap);
+        if (entries.length === 0) {
+          return { ok: false, error: "未在 JSON 中识别到有效的 64 位十六进制密钥" };
+        }
+        const det = await this.detectCached(true);
+        if (det.dbRoot) {
+          const validAny = entries.some(([rel, hex]) => {
+            const p = path.join(det.dbRoot, rel);
+            return fs.existsSync(p) && !!detectCipherSpec(p, hex);
+          });
+          const hasAnyFile = entries.some(([rel]) => fs.existsSync(path.join(det.dbRoot, rel)));
+          if (hasAnyFile && !validAny) {
+            return { ok: false, error: "导入的 keys.json 与当前本机微信数据库不匹配" };
+          }
+        }
+        patch.keyMap = normalizedMap;
+        patch.dbKey =
+          normalizedMap["contact/contact.db"] ||
+          normalizedMap["session/session.db"] ||
+          entries[0][1];
+      } catch {
+        return { ok: false, error: "keys.json 格式无效，请检查是否为合法 JSON" };
+      }
+    } else if (rawKeyInput) {
+      const clean = rawKeyInput.replace(/^x'|'$/gi, "").replace(/^0x/i, "");
       if (!/^[0-9a-f]{64}$/i.test(clean)) {
-        return { ok: false, error: "密钥格式不正确，应为 64 位字符" };
+        return { ok: false, error: "密钥格式不正确：请粘贴 64 位十六进制密钥，或完整的 keys.json" };
       }
       patch.dbKey = clean.toLowerCase();
       const det = await this.detectCached(true);

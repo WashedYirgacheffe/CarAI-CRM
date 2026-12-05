@@ -174,7 +174,19 @@ export function Feedback({
 }
 
 /** 助手档案：名字、形象（颜色 / 眼睛 / 配饰）和对话字号，左边实时预览 */
-export function AgentProfile({ value, onChange, onClose }: { value: Prefs; onChange: (p: Prefs) => void; onClose: () => void }) {
+export function AgentProfile({
+  value,
+  onChange,
+  onClose,
+  voiceAutoSend,
+  onVoiceAutoSendChange,
+}: {
+  value: Prefs;
+  onChange: (p: Prefs) => void;
+  onClose: () => void;
+  voiceAutoSend?: boolean;
+  onVoiceAutoSendChange?: (next: boolean) => void;
+}) {
   const [name, setName] = useState(value.name);
   const named = () => name.trim().slice(0, 16) || DEFAULT_PREFS.name;
   const set = (patch: Partial<Prefs>) => onChange({ ...value, name: named(), ...patch });
@@ -274,7 +286,7 @@ export function AgentProfile({ value, onChange, onClose }: { value: Prefs; onCha
         })}
       </div>
 
-      <div className="mt-4 flex items-center gap-3">
+      <div className="mt-4 flex flex-wrap items-center gap-3">
         <span className="text-xs text-muted-foreground">字号</span>
         <div role="radiogroup" aria-label="字号" className="inline-flex rounded-[10px] bg-card p-0.5 shadow-e1">
           {SIZES.map((s) => (
@@ -294,6 +306,23 @@ export function AgentProfile({ value, onChange, onClose }: { value: Prefs; onCha
             </button>
           ))}
         </div>
+        {onVoiceAutoSendChange && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(voiceAutoSend)}
+            onClick={() => onVoiceAutoSendChange(!voiceAutoSend)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs transition-colors",
+              voiceAutoSend
+                ? "border-brand/35 bg-brand-soft/70 font-medium text-brand-ink"
+                : "border-line bg-card text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            <span className={cn("size-1.5 rounded-full", voiceAutoSend ? "bg-brand" : "bg-muted-foreground/45")} aria-hidden />
+            语音说完自动发送
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
