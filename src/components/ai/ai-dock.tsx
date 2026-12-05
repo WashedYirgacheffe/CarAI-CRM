@@ -29,6 +29,8 @@ import { filesToAttachments, MAX_ATTACHMENTS, type AiAttachment } from "./ai-med
 import { FileChip } from "@/components/crm/file-preview";
 import { AI_LOOK_EVENT, AI_OPEN_EVENT, type AiLookDetail, type PageSnippet } from "./ai-context-menu";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
+import { useVoiceInput } from "@/hooks/use-voice-input";
+import { VoiceHoldHud, VoiceListeningBar, VoiceMicButton } from "./voice-controls";
 import { PixelSpinner as Busy } from "@/components/agentes/pixel-spinner";
 import type { MemoryNote, MemoryRef } from "@/lib/ai-memory";
 import { undoMemoryAction } from "@/app/(app)/settings/memory/actions";
@@ -183,7 +185,9 @@ const COMPOSE: Record<ComposeKind, { title: string; options: { label: string; pr
   },
 };
 
-export function AiDock({ storageKey }: { storageKey: string }) {
+export type VoiceAvailability = "ready" | "unconfigured" | "off";
+
+export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: string; voiceAvailability?: VoiceAvailability }) {
   const pathname = usePathname();
   const sp = useSearchParams();
   const [open, setOpen] = useState(false);
@@ -192,6 +196,16 @@ export function AiDock({ storageKey }: { storageKey: string }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [holdHud, setHoldHud] = useState({ holding: false, canceling: false });
+  const showVoice = voiceAvailability !== "off";
+  const voiceReady = voiceAvailability === "ready";
+  const submitRawRef = useRef<(raw: string) => void>(() => {});
+  const voice = useVoiceInput({
+    storageKey,
+    enabled: voiceReady,
+    onText: (next) => setInput(next),
+    onSubmit: (text) => submitRawRef.current(text),
+  });
   // 待发送的图片 / 视频、右键带来的页面内容、正在处理（抽帧、下载）的个数、是否有文件拖进来
   const [files, setFiles] = useState<AiAttachment[]>([]);
   const [snippet, setSnippet] = useState<PageSnippet | null>(null);
@@ -414,7 +428,10 @@ export function AiDock({ storageKey }: { storageKey: string }) {
       return;
     }
     setOpen(next);
-    if (!next) setCompose(null);
+    if (!next) {
+      setCompose(null);
+      voice.detach();
+    }
     if (next) {
       setUnread(false);
       setPush((n) => n + 1);
@@ -605,14 +622,14 @@ export function AiDock({ storageKey }: { storageKey: string }) {
   const setFeedback = (ti: number, v: "up" | "down" | undefined) =>
     setTurns((ts) => ts.map((t, i) => (i === ti && t.role === "assistant" ? { ...t, feedback: v } : t)));
 
-  // 助手此刻的状态：想 → 写 → 等你确认 → 待命
+  // 助手此刻的状态：想 → 写 → 听你说 → 等你确认 → 待命
   const lastTurn = turns.at(-1);
   const pending = turns.reduce((n, t) => n + (t.role === "assistant" ? t.cards.filter((c) => c.state === "pending").length : 0), 0);
   const agentState: AgentState = busy
     ? lastTurn?.role === "assistant" && lastTurn.text.trim() && !lastTurn.status
       ? "writing"
       : "thinking"
-    : pending
+    : voice.active || pending
       ? "waiting"
       : "idle";
   const stateText =
@@ -620,9 +637,15 @@ export function AiDock({ storageKey }: { storageKey: string }) {
       ? "正在处理…"
       : agentState === "writing"
         ? "正在回复…"
-        : agentState === "waiting"
-          ? `有 ${pending} 件事等你确认`
-          : "能看邮件和 WhatsApp、联网、看图看视频，起草的事你确认后才执行";
+        : voice.active
+          ? voice.status === "connecting"
+            ? "正在连接语音…"
+            : voice.status === "finishing"
+              ? "正在整理语音…"
+              : "正在听你说…"
+          : agentState === "waiting"
+            ? `有 ${pending} 件事等你确认`
+            : "能看邮件和 WhatsApp、联网、看图看视频，起草的事你确认后才执行";
 
   const stop = () => {
     abortRef.current?.abort();
@@ -854,6 +877,13 @@ export function AiDock({ storageKey }: { storageKey: string }) {
   }, [fileSlot.ask, fileSlot.slot, busy]);
 
   const live = open || staged || filed;
+  const voiceDetachRef = useRef(voice.detach);
+  useEffect(() => {
+    voiceDetachRef.current = voice.detach;
+  });
+  useEffect(() => {
+    if (!live || busy) voiceDetachRef.current();
+  }, [live, busy]);
   const iconBtn =
     "inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground";
   const settingsButton = (
@@ -881,7 +911,15 @@ export function AiDock({ storageKey }: { storageKey: string }) {
       </PopoverContent>
     </Popover>
   );
-  const prefsPanel = editing && <AgentProfile value={prefs} onChange={savePrefs} onClose={() => setEditing(false)} />;
+  const prefsPanel = editing && (
+    <AgentProfile
+      value={prefs}
+      onChange={savePrefs}
+      onClose={() => setEditing(false)}
+      voiceAutoSend={showVoice ? voice.autoSend : undefined}
+      onVoiceAutoSendChange={showVoice ? voice.setAutoSend : undefined}
+    />
+  );
   const composeBox = compose && (
     <div className="ac-rise border-b bg-brand-soft/40 px-4 py-3 text-left">
       <div className="flex items-center gap-2 text-sm">
@@ -953,13 +991,59 @@ export function AiDock({ storageKey }: { storageKey: string }) {
       )}
     </div>
   );
-  const submit = () => {
-    if (compose && input.trim()) {
-      const v = input.trim();
+  const dispatchSubmit = (raw: string) => {
+    if (compose && raw.trim()) {
+      const v = raw.trim();
       setInput("");
       runCompose(`${COMPOSE[compose.kind].title}：${v}`);
-    } else void send(input);
+    } else void send(raw);
   };
+  useEffect(() => {
+    submitRawRef.current = dispatchSubmit;
+  });
+  const submit = () => {
+    if (voice.active) {
+      void voice.finish({ submit: true });
+      return;
+    }
+    dispatchSubmit(input);
+  };
+  const voiceButton = showVoice && (
+    <VoiceMicButton
+      status={voice.status}
+      busy={busy}
+      configured={voiceReady}
+      autoSend={voice.autoSend}
+      tabIndex={live ? 0 : -1}
+      onStartTap={() => void voice.start(input, { hold: false })}
+      onStartHold={() => void voice.start(input, { hold: true })}
+      onFinish={(opts) => void voice.finish(opts)}
+      onCancel={voice.cancel}
+      onHoldStateChange={setHoldHud}
+    />
+  );
+  const voiceBar = showVoice && !voice.holdMode && (
+    <VoiceListeningBar
+      status={voice.status}
+      level={voice.level}
+      duration={voice.duration}
+      autoSend={voice.autoSend}
+      onToggleAutoSend={voice.setAutoSend}
+      onCancel={voice.cancel}
+      onFinish={() => void voice.finish()}
+    />
+  );
+  const voiceHoldHud = showVoice && (
+    <VoiceHoldHud
+      open={holdHud.holding || (voice.holdMode && voice.active)}
+      status={voice.status}
+      level={voice.level}
+      duration={voice.duration}
+      spoken={voice.spoken}
+      canceling={holdHud.canceling}
+      autoSend={voice.autoSend}
+    />
+  );
   /** 输入框：回车发送，Shift+回车换行，输入法选词时的回车不算 */
   const field = (big: boolean) => (
     <textarea
@@ -968,7 +1052,10 @@ export function AiDock({ storageKey }: { storageKey: string }) {
       value={input}
       rows={1}
       tabIndex={live ? 0 : -1}
-      onChange={(e) => setInput(e.target.value)}
+      onChange={(e) => {
+        if (voice.active) voice.detach();
+        setInput(e.target.value);
+      }}
       onPaste={(e) => {
         const pasted = [...e.clipboardData.files];
         if (pasted.length) {
@@ -977,19 +1064,27 @@ export function AiDock({ storageKey }: { storageKey: string }) {
         }
       }}
       onKeyDown={(e) => {
+        if (e.key === "Escape" && voice.active) {
+          e.preventDefault();
+          e.stopPropagation();
+          voice.cancel();
+          return;
+        }
         if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
           e.preventDefault();
           submit();
         }
       }}
       placeholder={
-        compose
-          ? "说说想要的效果，比如：更正式、写成西班牙语…"
-          : staging
-            ? "想让我看什么？比如：这是什么、帮我回复…"
-            : big || !hasTurns
-              ? "说一句话：查数据、看邮件和 WhatsApp、联网查资料、发图给我看…"
-              : "接着说，或让我做点别的…"
+        voice.active
+          ? "正在聆听，说的话会实时出现在这里…"
+          : compose
+            ? "说说想要的效果，比如：更正式、写成西班牙语…"
+            : staging
+              ? "想让我看什么？比如：这是什么、帮我回复…"
+              : big || !hasTurns
+                ? "说一句话：查数据、看邮件和 WhatsApp、联网查资料、发图给我看…"
+                : "接着说，或让我做点别的…"
       }
       aria-label={`对${prefs.name}说`}
       maxLength={2000}
@@ -1024,15 +1119,24 @@ export function AiDock({ storageKey }: { storageKey: string }) {
   };
   /** 对话里的输入框（贴底） */
   const form = (className: string) => (
-    <form aria-hidden={!live} className={cn(className, dragging && "ac-dropzone")} onSubmit={onSubmit} {...dropProps}>
-      <div className="flex min-w-0 flex-1 flex-col">
-        {tray}
-        <div className="flex min-w-0 items-end">{field(false)}</div>
+    <form
+      aria-hidden={!live}
+      className={cn(className, "flex-col items-stretch gap-0", dragging && "ac-dropzone", voice.active && "border-brand/60 ring-3 ring-brand/15")}
+      onSubmit={onSubmit}
+      {...dropProps}
+    >
+      {voiceBar}
+      <div className="flex min-w-0 items-end gap-2">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {tray}
+          <div className="flex min-w-0 items-end">{field(false)}</div>
+        </div>
+        <span className="flex shrink-0 items-center gap-0.5 self-end pb-1">
+          {attachButton}
+          {voiceButton}
+          {sendButton(false)}
+        </span>
       </div>
-      <span className="flex shrink-0 items-center gap-0.5 self-end pb-1">
-        {attachButton}
-        {sendButton(false)}
-      </span>
     </form>
   );
   const header = (
@@ -1078,106 +1182,125 @@ export function AiDock({ storageKey }: { storageKey: string }) {
 
   // 文件预览窗右侧：边看文件边问
   if (filed && fileSlot.slot) {
-    return createPortal(
-      <section aria-label={prefs.name} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {header}
-        {prefsPanel}
-        {hasTurns ? (
-          log
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
-            <AgentAvatar name={prefs.name} size="lg" state={agentState} appearance={prefs.look} />
-            <p>
-              我能直接看到「{fileSlot.viewing?.name}」的内容。
-              <br />
-              点上面的按钮，或者直接问：这份 PI 的总金额是多少？
-            </p>
-          </div>
+    return (
+      <>
+        {createPortal(
+          <section aria-label={prefs.name} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {header}
+            {prefsPanel}
+            {hasTurns ? (
+              log
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
+                <AgentAvatar name={prefs.name} size="lg" state={agentState} appearance={prefs.look} />
+                <p>
+                  我能直接看到「{fileSlot.viewing?.name}」的内容。
+                  <br />
+                  点上面的按钮，或者直接问：这份 PI 的总金额是多少？
+                </p>
+              </div>
+            )}
+            <div className="p-3 pt-1">
+              {form(
+                "flex rounded-xl border border-[var(--line-strong)] bg-background py-1 pr-1.5 pl-3.5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/25",
+              )}
+            </div>
+          </section>,
+          fileSlot.slot,
         )}
-        <div className="p-3 pt-1">
-          {form(
-            "flex items-end gap-2 rounded-xl border border-[var(--line-strong)] bg-background py-1 pr-1.5 pl-3.5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/25",
-          )}
-        </div>
-      </section>,
-      fileSlot.slot,
+        {voiceHoldHud}
+      </>
     );
   }
 
   // 工作台：对话界面就是页面主角（电脑左右分栏，手机分「对话 / 工作台」两页）
   if (staged && stage.slot) {
-    return createPortal(
-      hasTurns ? (
-        <section
-          aria-label={prefs.name}
-          // 手机上贴边铺满，不再是「卡片套卡片」
-          className="flex h-full min-h-0 flex-col overflow-hidden rounded-[20px] bg-card shadow-e2 [view-transition-name:ai-panel] max-md:-mx-3 max-md:rounded-none max-md:border-y max-md:border-line max-md:shadow-none"
-        >
-          {header}
-          {prefsPanel}
-          {composeBox}
-          {log}
-          <div className="p-3 pt-1 max-md:px-2.5 max-md:pb-2">
-            {form(
-              "flex items-end gap-2 rounded-xl border border-[var(--line-strong)] bg-background py-1 pr-1.5 pl-3.5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/25 [view-transition-name:ai-input]",
-            )}
-          </div>
-        </section>
-      ) : (
-        <section
-          aria-label={prefs.name}
-          className="relative mx-auto flex max-w-2xl flex-col items-center pt-[max(3.5rem,calc(33svh-11rem))] pb-8 text-center lg:pt-[max(3.75rem,calc(33svh-16rem))] lg:pb-10"
-        >
-          <span className="absolute top-0 right-0 flex items-center gap-0.5">
-            {archive.length > 0 && historyButton}
-            {settingsButton}
-          </span>
-          {/* 助手站在一小片自己的天光里 */}
-          <span className="relative grid place-items-center">
-            <span
-              aria-hidden
-              className="pointer-events-none absolute top-1/2 left-1/2 -z-10 h-[300px] w-[min(620px,94vw)] -translate-1/2 overflow-hidden"
+    return (
+      <>
+        {createPortal(
+          hasTurns ? (
+            <section
+              aria-label={prefs.name}
+              // 手机上贴边铺满，不再是「卡片套卡片」
+              className="flex h-full min-h-0 flex-col overflow-hidden rounded-[20px] bg-card shadow-e2 [view-transition-name:ai-panel] max-md:-mx-3 max-md:rounded-none max-md:border-y max-md:border-line max-md:shadow-none"
             >
-              <HeroSky color={prefs.look.color ?? "sky"} face={heroFace} />
-            </span>
-            <span ref={heroFace} className="relative grid place-items-center [view-transition-name:ai-mascot]">
-              <AgentAvatar name={prefs.name} size="xl" state={agentState} appearance={prefs.look} labelled />
-            </span>
-          </span>
-          <h1 className="mt-2 font-brand text-[1.5rem] leading-8 font-medium tracking-[-0.02em] md:text-[1.8rem] md:leading-10">{stage.greeting}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {stage.sub ? `${stage.sub} · ` : ""}今天想让<b className="font-medium text-foreground">{prefs.name}</b>帮你做什么？
-          </p>
-          {(prefsPanel || composeBox) && (
-            <div className="mt-4 w-full overflow-hidden rounded-[14px] bg-card shadow-e2">
+              {header}
               {prefsPanel}
               {composeBox}
-            </div>
-          )}
-          <form
-            aria-hidden={!live}
-            onSubmit={onSubmit}
-            {...dropProps}
-            className={cn(
-              "mt-5 w-full rounded-[14px] border border-[var(--line-strong)] bg-card px-4 pt-3 pb-2.5 text-left shadow-e3 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-4 focus-within:ring-ring/20 [view-transition-name:ai-input]",
-              dragging && "ac-dropzone",
-            )}
-          >
-            {tray}
-            <div className="flex">{field(true)}</div>
-            <div className="mt-1 flex items-center gap-2">
-              {attachButton}
-              <span className="text-xs text-muted-foreground max-md:hidden">回车发送 · 可以粘贴或拖进图片、视频 · 页面上右键「给 AI 看看」</span>
-              <span className="ml-auto">{sendButton(true)}</span>
-            </div>
-          </form>
-          {!compose &&
-            chips(
-              "mt-3.5 justify-center max-md:-mx-3 max-md:w-[calc(100%+1.5rem)] max-md:flex-nowrap max-md:justify-start max-md:overflow-x-auto max-md:px-3 max-md:py-1 max-md:[scrollbar-width:none]",
-            )}
-        </section>
-      ),
-      stage.slot,
+              {log}
+              <div className="p-3 pt-1 max-md:px-2.5 max-md:pb-2">
+                {form(
+                  "flex rounded-xl border border-[var(--line-strong)] bg-background py-1 pr-1.5 pl-3.5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/25 [view-transition-name:ai-input]",
+                )}
+              </div>
+            </section>
+          ) : (
+            <section
+              aria-label={prefs.name}
+              className="relative mx-auto flex max-w-2xl flex-col items-center pt-[max(3.5rem,calc(33svh-11rem))] pb-8 text-center lg:pt-[max(3.75rem,calc(33svh-16rem))] lg:pb-10"
+            >
+              <span className="absolute top-0 right-0 flex items-center gap-0.5">
+                {archive.length > 0 && historyButton}
+                {settingsButton}
+              </span>
+              {/* 助手站在一小片自己的天光里 */}
+              <span className="relative grid place-items-center">
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute top-1/2 left-1/2 -z-10 h-[300px] w-[min(620px,94vw)] -translate-1/2 overflow-hidden"
+                >
+                  <HeroSky color={prefs.look.color ?? "sky"} face={heroFace} />
+                </span>
+                <span ref={heroFace} className="relative grid place-items-center [view-transition-name:ai-mascot]">
+                  <AgentAvatar name={prefs.name} size="xl" state={agentState} appearance={prefs.look} labelled />
+                </span>
+              </span>
+              <h1 className="mt-2 font-brand text-[1.5rem] leading-8 font-medium tracking-[-0.02em] md:text-[1.8rem] md:leading-10">{stage.greeting}</h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {stage.sub ? `${stage.sub} · ` : ""}今天想让<b className="font-medium text-foreground">{prefs.name}</b>帮你做什么？
+              </p>
+              {(prefsPanel || composeBox) && (
+                <div className="mt-4 w-full overflow-hidden rounded-[14px] bg-card shadow-e2">
+                  {prefsPanel}
+                  {composeBox}
+                </div>
+              )}
+              <form
+                aria-hidden={!live}
+                onSubmit={onSubmit}
+                {...dropProps}
+                className={cn(
+                  "mt-5 w-full rounded-[14px] border border-[var(--line-strong)] bg-card px-4 pt-3 pb-2.5 text-left shadow-e3 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-4 focus-within:ring-ring/20 [view-transition-name:ai-input]",
+                  dragging && "ac-dropzone",
+                  voice.active && "border-brand/60 ring-4 ring-brand/15",
+                )}
+              >
+                {voiceBar}
+                {tray}
+                <div className="flex">{field(true)}</div>
+                <div className="mt-1 flex items-center gap-2">
+                  {attachButton}
+                  <span className="text-xs text-muted-foreground max-md:hidden">
+                    {showVoice
+                      ? "回车发送 · 点麦克风实时语音 · 可粘贴或拖进图片、视频"
+                      : "回车发送 · 可以粘贴或拖进图片、视频 · 页面上右键「给 AI 看看」"}
+                  </span>
+                  <span className="ml-auto flex items-center gap-1">
+                    {voiceButton}
+                    {sendButton(true)}
+                  </span>
+                </div>
+              </form>
+              {!compose &&
+                chips(
+                  "mt-3.5 justify-center max-md:-mx-3 max-md:w-[calc(100%+1.5rem)] max-md:flex-nowrap max-md:justify-start max-md:overflow-x-auto max-md:px-3 max-md:py-1 max-md:[scrollbar-width:none]",
+                )}
+            </section>
+          ),
+          stage.slot,
+        )}
+        {voiceHoldHud}
+      </>
     );
   }
 
@@ -1185,29 +1308,36 @@ export function AiDock({ storageKey }: { storageKey: string }) {
   if (!desktop) {
     if (!open) return null;
     return (
-      <MobileSheet onClose={() => toggle(false)} label={prefs.name}>
-        {header}
-        {prefsPanel}
-        {composeBox}
-        {turns.length === 0 ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-            {!compose && (
-              <>
-                <p className="mb-2.5 text-sm text-muted-foreground">可以这样问我：</p>
-                {chips()}
-                <p className="mt-5 text-xs leading-relaxed text-muted-foreground">小技巧：在任何页面长按一行、一张卡片或一条消息，就能直接交给 AI。</p>
-              </>
+      <>
+        <MobileSheet onClose={() => (voice.active ? voice.cancel() : toggle(false))} label={prefs.name}>
+          {header}
+          {prefsPanel}
+          {composeBox}
+          {turns.length === 0 ? (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+              {!compose && (
+                <>
+                  <p className="mb-2.5 text-sm text-muted-foreground">可以这样问我：</p>
+                  {chips()}
+                  <p className="mt-5 text-xs leading-relaxed text-muted-foreground">
+                    {showVoice
+                      ? "小技巧：按住麦克风说话、上滑取消；在任何页面长按卡片或消息也能交给 AI。"
+                      : "小技巧：在任何页面长按一行、一张卡片或一条消息，就能直接交给 AI。"}
+                  </p>
+                </>
+              )}
+            </div>
+          ) : (
+            log
+          )}
+          <div className="kb-flush px-3 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            {form(
+              "flex rounded-[14px] border border-[var(--line-strong)] bg-background py-1 pr-1.5 pl-3.5 transition-[border-color] focus-within:border-ring",
             )}
           </div>
-        ) : (
-          log
-        )}
-        <div className="kb-flush px-3 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-          {form(
-            "flex items-end gap-2 rounded-[14px] border border-[var(--line-strong)] bg-background py-1 pr-1.5 pl-3.5 transition-[border-color] focus-within:border-ring",
-          )}
-        </div>
-      </MobileSheet>
+        </MobileSheet>
+        {voiceHoldHud}
+      </>
     );
   }
 
@@ -1224,7 +1354,14 @@ export function AiDock({ storageKey }: { storageKey: string }) {
             : "bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-6",
       )}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && open && !historyOpen) toggle(false);
+        if (e.key === "Escape") {
+          if (voice.active) {
+            e.preventDefault();
+            voice.cancel();
+          } else if (open && !historyOpen) {
+            toggle(false);
+          }
+        }
       }}
     >
       {/* 对话记录：在对话条上方 */}
@@ -1282,7 +1419,7 @@ export function AiDock({ storageKey }: { storageKey: string }) {
         {/* 对话条：从助手左边推出来 */}
         {form(
           cn(
-            "flex min-h-12 min-w-0 origin-right items-end gap-2 overflow-hidden rounded-[14px] border border-[var(--line-strong)] bg-popover py-1 pr-1.5 pl-4 shadow-e3 transition-[max-width,opacity,transform,border-color,box-shadow] duration-300 ease-out focus-within:border-ring",
+            "flex min-h-12 min-w-0 origin-right overflow-hidden rounded-[14px] border border-[var(--line-strong)] bg-popover py-1 pr-1.5 pl-4 shadow-e3 transition-[max-width,opacity,transform,border-color,box-shadow] duration-300 ease-out focus-within:border-ring",
             open ? "pointer-events-auto max-w-full flex-1 opacity-100" : "max-w-0 flex-none scale-x-90 border-transparent opacity-0",
           ),
         )}
@@ -1313,6 +1450,7 @@ export function AiDock({ storageKey }: { storageKey: string }) {
           )}
         </button>
       </div>
+      {voiceHoldHud}
     </div>
   );
 }
@@ -1345,7 +1483,7 @@ function MobileSheet({ onClose, label, children }: { onClose: () => void; label:
     };
     const start = (e: TouchEvent) => {
       const t = e.target instanceof Element ? e.target : null;
-      if (e.touches.length !== 1 || !t || t.closest("textarea, input, [contenteditable=true]") || scrolled(t)) {
+      if (e.touches.length !== 1 || !t || t.closest("textarea, input, [contenteditable=true], [data-voice-control]") || scrolled(t)) {
         s = null;
         return;
       }

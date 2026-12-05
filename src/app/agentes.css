@@ -138,13 +138,29 @@
   .ac-rise {
     animation: ac-rise 240ms var(--ease-out) both;
   }
+  .ac-voice-dot {
+    animation: ac-voice-pulse 1.2s ease-in-out infinite;
+  }
   @media (prefers-reduced-motion: reduce) {
     .ac-rise,
+    .ac-voice-dot,
     .ac-pixdone::before,
     .ac-caret > div > :not(ul, ol):last-child::after,
     .ac-caret > div > :is(ul, ol):last-child > li:last-child::after {
       animation: none;
     }
+  }
+}
+
+@keyframes ac-voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(1.4);
   }
 }
 

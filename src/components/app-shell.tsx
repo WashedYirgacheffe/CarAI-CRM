@@ -33,7 +33,7 @@ import { Brand, BrandMark } from "@/components/brand";
 import { GlobalSearch } from "@/components/global-search";
 import { NavProgress, usePendingPath } from "@/components/nav-progress";
 import { UserMenu } from "@/components/user-menu";
-import { AiDock } from "@/components/ai/ai-dock";
+import { AiDock, type VoiceAvailability } from "@/components/ai/ai-dock";
 import { AiMascot } from "@/components/ai/ai-look";
 import { useKeyboard } from "@/hooks/use-keyboard";
 import { SelectionToolbar } from "@/components/ai/selection-toolbar";
@@ -92,6 +92,7 @@ export function AppShell({
   user,
   menuCollapsed: initialCollapsed,
   ai,
+  aiVoice = "off",
   children,
 }: {
   modules: NavModule[];
@@ -100,6 +101,8 @@ export function AppShell({
   menuCollapsed: boolean;
   /** 能用 AI 时是对话记录的存储 key，不能用为 null */
   ai: string | null;
+  /** 实时语音输入可用状态 */
+  aiVoice?: VoiceAvailability;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -220,7 +223,7 @@ export function AppShell({
         <FilePreviewHost />
         {ai && (
           <Suspense>
-            <AiDock storageKey={ai} />
+            <AiDock storageKey={ai} voiceAvailability={aiVoice} />
             <SelectionToolbar />
             <AiContextMenu />
           </Suspense>

@@ -2,7 +2,7 @@
 // 在子进程里跑环境运行器，归属这台电脑的社媒账号都在这里执行。关窗口只隐藏，留在菜单栏继续挂着。
 import { execFileSync } from "node:child_process";
 import os from "node:os";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, session, shell, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, session, shell, systemPreferences, Tray } from "electron";
 import path from "node:path";
 import { clearToken, loadDevice, saveDevice } from "./store.js";
 import { ensureBrowser, killHelpers, Runner, runnerLogPath, setBrowserState } from "./runner.js";
@@ -92,11 +92,13 @@ function refreshTray() {
   // 菜单栏图标旁边显示几个账号在实时收私信
   tray.setTitle(watching.length ? String(watching.length) : trayIconMissing ? "车车" : "");
   const updateItems =
-    update.status === "ready"
-      ? [{ label: `重启并安装新版本 ${update.version}`, click: () => ((quitting = true), updater?.install()) }]
+    update.status === "available"
+      ? [{ label: `发现新版本 ${update.version}（点击自动更新）`, click: () => updater?.install() }]
       : update.status === "downloading"
-        ? [{ label: `正在下载新版本 ${update.version}${update.progress ? ` ${update.progress}%` : ""}…`, enabled: false }]
-        : [{ label: `检查更新（当前 ${VERSION}）`, click: () => updater?.check(), enabled: app.isPackaged }];
+        ? [{ label: `正在下载新版本 ${update.version}${update.progress ? ` ${update.progress}%` : ""}…`, click: () => updater?.check() }]
+        : update.status === "installing"
+          ? [{ label: `正在自动安装新版本 ${update.version}…`, enabled: false }]
+          : [{ label: `检查更新（当前 ${VERSION}）`, click: () => updater?.check() }];
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: status.device ? `${status.device} · ${line}` : line, enabled: false },
@@ -288,7 +290,48 @@ app.on("before-quit", () => {
 // 窗口都关了也不退出：留在菜单栏
 app.on("window-all-closed", () => {});
 
+function isAllowedOrigin(url) {
+  if (!url) return false;
+  try {
+    return new URL(url).origin === ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+function checkMicAccess() {
+  if (process.platform === "darwin") {
+    return systemPreferences.getMediaAccessStatus("microphone");
+  }
+  return "granted";
+}
+
+async function requestMicAccess() {
+  if (process.platform !== "darwin") return true;
+  const st = systemPreferences.getMediaAccessStatus("microphone");
+  if (st === "granted") return true;
+  if (st === "not-determined") {
+    return systemPreferences.askForMediaAccess("microphone");
+  }
+  return false;
+}
+
+async function openMicSettings() {
+  if (process.platform === "darwin") {
+    await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+    return true;
+  }
+  if (process.platform === "win32") {
+    await shell.openExternal("ms-settings:privacy-microphone");
+    return true;
+  }
+  return false;
+}
+
 ipcMain.handle("desktop:status", () => ({ paired: !!loadDevice().token, state: status.state, detail: status.detail, device: status.device }));
+ipcMain.handle("desktop:mic-check", () => checkMicAccess());
+ipcMain.handle("desktop:mic-request", () => requestMicAccess());
+ipcMain.handle("desktop:mic-open-settings", () => openMicSettings());
 ipcMain.handle("wechat:status", () => wechatBridge.getStatus());
 ipcMain.handle("wechat:stage-send", (_e, opts) => wechatBridge.stageSend(opts || {}));
 ipcMain.handle("wechat:save-config", (_e, cfg) => wechatBridge.saveConfig(cfg || {}));
@@ -297,13 +340,52 @@ ipcMain.handle("wechat:sync-now", () => wechatBridge.syncNow({ silent: false }))
 ipcMain.handle("wechat:load-media", (_e, meta) => wechatBridge.loadMedia(meta));
 ipcMain.handle("wechat:open-media", (_e, meta, reveal) => wechatBridge.openMedia(meta, !!reveal));
 ipcMain.handle("wechat:load-avatar", (_e, wxKey) => wechatBridge.loadAvatar(wxKey));
+ipcMain.handle("wechat:open-system-settings", (_e, pane) => wechatBridge.openSystemSettings(pane));
 
 app.whenReady().then(() => {
+  // 允许 CRM 同源页面使用常规权限与麦克风（AI 助理实时语音输入），拒绝其他站点与摄像头请求
+  const SAFE_PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write", "notifications", "fullscreen"]);
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const url = requestingOrigin || details?.securityOrigin || webContents?.getURL();
+    if (!isAllowedOrigin(url)) return false;
+    if (SAFE_PERMISSIONS.has(permission)) return true;
+    if (permission !== "media" && permission !== "audioCapture") return false;
+    if (permission === "media" && details?.mediaType && details.mediaType !== "audio") return false;
+    return checkMicAccess() === "granted";
+  });
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const url = details?.requestingUrl || webContents?.getURL();
+    if (!isAllowedOrigin(url)) return callback(false);
+    if (SAFE_PERMISSIONS.has(permission)) return callback(true);
+    if (permission !== "media" && permission !== "audioCapture") return callback(false);
+    const mediaTypes = details?.mediaTypes;
+    if (Array.isArray(mediaTypes) && mediaTypes.some((t) => t !== "audio")) return callback(false);
+    void requestMicAccess()
+      .then((ok) => callback(ok))
+      .catch(() => callback(false));
+  });
+
   status.device = deviceName();
   createTray();
-  updater = startUpdater((s) => {
-    update = s;
-    refreshTray();
+  updater = startUpdater({
+    crmUrl: CRM_URL,
+    onChange: (s) => {
+      update = s;
+      refreshTray();
+    },
+    onHideMainWindow: () => {
+      if (win && !win.isDestroyed()) {
+        try {
+          win.hide();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    onQuitForUpdate: () => {
+      quitting = true;
+      app.quit();
+    },
   });
   if (!win || win.isDestroyed()) createWindow();
   // 之前配对过就直接开跑，不用等主窗口登录

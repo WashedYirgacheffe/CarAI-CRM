@@ -8,6 +8,12 @@ contextBridge.exposeInMainWorld("chechedesktop", {
   platform: process.platform,
   /** 运行器状态：{ paired, state, detail, device } */
   status: () => ipcRenderer.invoke("desktop:status"),
+  /** AI 语音输入麦克风权限辅助（macOS 弹窗授权与跳转系统设置） */
+  microphone: {
+    check: () => ipcRenderer.invoke("desktop:mic-check"),
+    request: () => ipcRenderer.invoke("desktop:mic-request"),
+    openSettings: () => ipcRenderer.invoke("desktop:mic-open-settings"),
+  },
   /** 个人微信本地桥接（零封号：只读增量同步 + 半自动一键上屏） */
   wechat: {
     getStatus: () => ipcRenderer.invoke("wechat:status"),
@@ -18,6 +24,7 @@ contextBridge.exposeInMainWorld("chechedesktop", {
     loadMedia: (meta) => ipcRenderer.invoke("wechat:load-media", meta),
     openMedia: (meta, reveal) => ipcRenderer.invoke("wechat:open-media", meta, reveal),
     loadAvatar: (wxKey) => ipcRenderer.invoke("wechat:load-avatar", wxKey),
+    openSystemSettings: (pane) => ipcRenderer.invoke("wechat:open-system-settings", pane),
     onSynced: (cb) => {
       const handler = (_e, data) => cb(data);
       ipcRenderer.on("wechat:synced", handler);

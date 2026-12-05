@@ -12,5 +12,8 @@
     <true/>
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- AI 助理语音输入需要访问麦克风 -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
   </dict>
 </plist>
