@@ -17,9 +17,9 @@ loadEnv({ quiet: true });
 const { putObject, ossEnabled } = await import("@/server/storage");
 
 const dir = path.resolve(process.argv[2] || "desktop/release");
-const ymls = ["latest-mac.yml", "latest.yml"].filter((n) => fs.existsSync(path.join(dir, n)));
+const ymls = ["latest-mac.yml", "latest-mac-legacy.yml", "latest.yml"].filter((n) => fs.existsSync(path.join(dir, n)));
 if (!ymls.length) {
-  console.error(`${dir} 里没有 latest-mac.yml 或 latest.yml，先在 desktop 里 npm run dist / dist:win`);
+  console.error(`${dir} 里没有 latest-mac.yml / latest-mac-legacy.yml / latest.yml，先在 desktop 里 npm run dist / dist:mac-legacy / dist:win`);
   process.exit(1);
 }
 if (!ossEnabled) console.warn("没有配置 OSS_BUCKET，只会存到本地 UPLOAD_DIR（仅供测试）");
@@ -39,5 +39,6 @@ for (const yml of ymls) {
     console.log("好了");
   }
   await putObject(`desktop/${yml}`, Buffer.from(text), { contentType: "text/yaml" });
-  console.log(`已发布桌面版 ${version}（${yml === "latest.yml" ? "Windows" : "Mac"}）`);
+  const label = yml === "latest.yml" ? "Windows" : yml === "latest-mac-legacy.yml" ? "Mac 旧版兼容 (10.15-12)" : "Mac";
+  console.log(`已发布桌面版 ${version}（${label}）`);
 }

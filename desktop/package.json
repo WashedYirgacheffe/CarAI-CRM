@@ -11,6 +11,7 @@
     "start": "npm run build:runner && electron .",
     "dev": "npm run build:runner && CRM_URL=http://localhost:3000 electron .",
     "dist": "npm run build:runner && node scripts/ensure-native.mjs && electron-builder --mac --publish never $([ -z \"$CSC_LINK\" ] && echo '-c.mac.identity=- -c.mac.hardenedRuntime=false')",
+    "dist:mac-legacy": "npm run build:runner && node scripts/ensure-native.mjs && electron-builder --mac --publish never -c.electronVersion=32.3.3 -c.directories.output=release-legacy -c.mac.artifactName='cheche-crm-${version}-legacy-${arch}-mac.${ext}' $([ -z \"$CSC_LINK\" ] && echo '-c.mac.identity=- -c.mac.hardenedRuntime=false') && mv release-legacy/latest-mac.yml release-legacy/latest-mac-legacy.yml",
     "icons": "electron scripts/make-icons.mjs",
     "dmg-bg": "electron scripts/make-dmg-bg.mjs",
     "dist:win": "npm run build:runner && node scripts/ensure-native.mjs win && electron-builder --win nsis --x64 --publish never"

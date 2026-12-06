@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Download, Globe, Laptop, Monitor } from "lucide-react";
 import type { DesktopReleases } from "@/server/desktop-releases";
 import { cn } from "@/lib/utils";
@@ -111,14 +111,16 @@ export function HeroBeamCanvas() {
   return <canvas ref={canvasRef} aria-hidden className="pointer-events-none absolute inset-0 size-full" />;
 }
 
+const noopSubscribe = () => () => {};
+const detectHeroOs = (): "win" | "mac" => (typeof navigator !== "undefined" && /Macintosh|Mac OS X/i.test(navigator.userAgent) ? "mac" : "win");
+
 /** Hero 单一分体式主下载动作（自动识别当前系统，下拉支持全部桌面与网页版本） */
 export function HeroCtaRow({ releases, crmUrl }: { releases: DesktopReleases; crmUrl: string }) {
-  const [os, setOs] = useState<"win" | "mac">("win");
+  const os = useSyncExternalStore(noopSubscribe, detectHeroOs, () => "win" as const);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (/Macintosh|Mac OS X/i.test(navigator.userAgent)) setOs("mac");
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setOpen(false);
     };
@@ -162,8 +164,8 @@ export function HeroCtaRow({ releases, crmUrl }: { releases: DesktopReleases; cr
         </button>
 
         {open && (
-          <div className="absolute top-15 left-1/2 z-30 w-80 -translate-x-1/2 overflow-hidden rounded-2xl bg-white p-2 text-left text-[#151514] shadow-[0_24px_56px_-14px_rgba(21,21,20,0.28),0_0_0_1px_rgba(21,21,20,0.08)]">
-            <p className="lp-sm px-3 py-1.5 font-medium text-[#5c5c58]">选择你的系统版本</p>
+          <div className="absolute top-15 left-1/2 z-30 w-88 -translate-x-1/2 overflow-hidden rounded-2xl bg-white p-2 text-left text-[#151514] shadow-[0_24px_56px_-14px_rgba(21,21,20,0.28),0_0_0_1px_rgba(21,21,20,0.08)]">
+            <p className="lp-sm px-3 py-1.5 font-medium text-[#5c5c58]">标准最新版（推荐）</p>
             {[
               {
                 label: "Windows 10 / 11 (x64)",
@@ -172,22 +174,16 @@ export function HeroCtaRow({ releases, crmUrl }: { releases: DesktopReleases; cr
                 icon: Monitor,
               },
               {
-                label: "macOS (Apple 芯片 M1 至 M4)",
-                sub: `${releases.macArm64.version ? `v${releases.macArm64.version}` : "最新版"}，ARM64 安装包`,
+                label: "macOS 13+ (Apple 芯片 M1 至 M4)",
+                sub: `${releases.macArm64.version ? `v${releases.macArm64.version}` : "最新版"}，ARM64 标准版`,
                 href: "/api/desktop/download?arch=arm64",
                 icon: Laptop,
               },
               {
-                label: "macOS (Intel 芯片)",
-                sub: `${releases.macX64.version ? `v${releases.macX64.version}` : "最新版"}，x64 安装包`,
+                label: "macOS 13+ (Intel 芯片)",
+                sub: `${releases.macX64.version ? `v${releases.macX64.version}` : "最新版"}，x64 标准版`,
                 href: "/api/desktop/download?arch=x64",
                 icon: Laptop,
-              },
-              {
-                label: "网页版 Web CRM",
-                sub: "免安装，任意浏览器直接登录",
-                href: `${crmUrl}/register`,
-                icon: Globe,
               },
             ].map((item) => {
               const Icon = item.icon;
@@ -207,12 +203,52 @@ export function HeroCtaRow({ releases, crmUrl }: { releases: DesktopReleases; cr
                 </a>
               );
             })}
+
+            <div className="my-1.5 border-t border-black/[0.08]" />
+            <p className="lp-sm px-3 py-1 font-medium text-[#5c5c58]">旧版系统兼容通道（不影响标准版）</p>
+            {[
+              {
+                label: "macOS 10.15 – 12 兼容版 (Intel)",
+                sub: `${releases.macLegacyX64.version ? `v${releases.macLegacyX64.version}` : "Electron 32"}，独立自动更新通道`,
+                href: "/api/desktop/download?arch=x64-legacy",
+                icon: Laptop,
+              },
+              {
+                label: "macOS 10.15 – 12 兼容版 (M 芯片)",
+                sub: `${releases.macLegacyArm64.version ? `v${releases.macLegacyArm64.version}` : "Electron 32"}，适配未升级系统的 M1/M2`,
+                href: "/api/desktop/download?arch=arm64-legacy",
+                icon: Laptop,
+              },
+              {
+                label: "Windows 7 / 低版本浏览器 → 网页版",
+                sub: "已兼容 Chrome 100+（Win7 Chrome 109）与 Safari 14.1+",
+                href: `${crmUrl}/login`,
+                icon: Globe,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <a
+                  key={item.label}
+                  href={item.href}
+                  onClick={() => setOpen(false)}
+                  className="flex items-start gap-3 rounded-xl px-3 py-2 transition-colors duration-150 hover:bg-[#f3f3f0]"
+                >
+                  <Icon className="mt-0.5 size-4 shrink-0 text-[#5c5c58]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="lp-sm font-semibold text-[#151514]">{item.label}</p>
+                    <p className="lp-sm text-[#5c5c58] tabular-nums">{item.sub}</p>
+                  </div>
+                  <Download className="mt-1 size-4 shrink-0 text-[#5c5c58]" />
+                </a>
+              );
+            })}
           </div>
         )}
       </div>
 
       <p className="lp-sm text-[#5c5c58]">
-        支持 Windows、macOS、Web 与移动端，亦可{" "}
+        支持 Windows 10/11、macOS 10.15+、Win7 网页版与移动端，亦可{" "}
         <a
           href={`${crmUrl}/register`}
           className="font-medium text-[#0063d1] underline-offset-4 transition-colors duration-150 hover:underline"

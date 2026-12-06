@@ -397,7 +397,7 @@ export function OpportunityBoard({
                       i === 0 ? "pl-3" : "pl-6",
                       s.kind === "WON" && "bg-emerald-500 text-white",
                       s.kind === "LOST" && "bg-muted text-muted-foreground",
-                      s.kind === "OPEN" && "text-[color-mix(in_oklab,var(--mod-bottom)_80%,black)] dark:text-foreground",
+                      s.kind === "OPEN" && "bg-brand-soft text-brand-ink supports-[color:color-mix(in_oklab,red,red)]:text-[color-mix(in_oklab,var(--mod-bottom)_80%,black)] dark:text-foreground",
                       over && "brightness-95",
                     )}
                     style={{

@@ -15,14 +15,6 @@ const nextConfig: NextConfig = {
     // 各页面的加载骨架 30 分钟内不重复预取
     staleTimes: { dynamic: 30, static: 1800 },
   },
-  turbopack: {
-    rules: {
-      "*.css": {
-        loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
-      },
-    },
-  },
 };
 
 export default nextConfig;

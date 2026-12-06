@@ -131,10 +131,11 @@ export default async function LandingPage() {
             <div>
               <p className="lp-sm font-semibold text-[#151514]">下载与部署</p>
               <ul className="mt-3 space-y-2.5 text-[#5c5c58]">
-                <li><a href="/api/desktop/download?arch=win" className="lp-sm transition-colors duration-150 hover:text-[#151514]">Windows 桌面版</a></li>
-                <li><a href="/api/desktop/download?arch=arm64" className="lp-sm transition-colors duration-150 hover:text-[#151514]">macOS Apple 芯片</a></li>
-                <li><a href="/api/desktop/download?arch=x64" className="lp-sm transition-colors duration-150 hover:text-[#151514]">macOS Intel 芯片</a></li>
-                <li><a href="#download" className="lp-sm transition-colors duration-150 hover:text-[#151514]">Docker 私有化部署</a></li>
+                <li><a href="/api/desktop/download?arch=win" className="lp-sm transition-colors duration-150 hover:text-[#151514]">Windows 10/11 桌面版</a></li>
+                <li><a href="/api/desktop/download?arch=arm64" className="lp-sm transition-colors duration-150 hover:text-[#151514]">macOS 13+ Apple 芯片</a></li>
+                <li><a href="/api/desktop/download?arch=x64" className="lp-sm transition-colors duration-150 hover:text-[#151514]">macOS 13+ Intel 芯片</a></li>
+                <li><a href="/api/desktop/download?arch=x64-legacy" className="lp-sm transition-colors duration-150 hover:text-[#151514]">macOS 10.15–12 兼容版</a></li>
+                <li><a href="#download" className="lp-sm transition-colors duration-150 hover:text-[#151514]">Win7 网页版与私有化部署</a></li>
               </ul>
             </div>
             <div>
@@ -153,7 +154,7 @@ export default async function LandingPage() {
           <p className="lp-sm">© {new Date().getFullYear()} CarAI · 车车外贸 CRM，保留所有权利。</p>
           <p className="lp-sm inline-flex items-center gap-1.5">
             <Building2 className="size-4 text-[#0063d1]" />
-            <span>支持 Windows、macOS、Web 与移动端</span>
+            <span>支持 Windows 10/11、macOS 10.15+、Win7 网页版与移动端</span>
           </p>
         </div>
       </footer>

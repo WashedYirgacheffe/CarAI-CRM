@@ -114,19 +114,27 @@ export function MatrixRunSettings({ cloudConfigured, cloudEnabled, devices }: { 
           </p>
         )}
         <p className="border-t border-border/70 px-6 py-3 text-xs text-muted-foreground">
-          下载桌面版：Mac
+          下载桌面版：Mac (macOS 13+)
           <a className="ml-1 text-primary hover:underline" href="/api/desktop/download?arch=arm64">
-            Apple 芯片（M1 及以后）
+            Apple 芯片
           </a>
           <span className="mx-1.5">·</span>
           <a className="text-primary hover:underline" href="/api/desktop/download?arch=x64">
             Intel 芯片
           </a>
           <span className="mx-1.5">·</span>
+          <a className="text-primary hover:underline" href="/api/desktop/download?arch=x64-legacy">
+            macOS 10.15–12 兼容版 (Intel)
+          </a>
+          <span className="mx-1.5">·</span>
+          <a className="text-primary hover:underline" href="/api/desktop/download?arch=arm64-legacy">
+            macOS 11–12 兼容版 (M 芯片)
+          </a>
+          <span className="mx-1.5">·</span>
           <a className="text-primary hover:underline" href="/api/desktop/download?arch=win">
             Windows 10 / 11（64 位）
           </a>
-          <span className="ml-2">装好后会自动更新</span>
+          <span className="ml-2">装好后按各自通道自动更新</span>
         </p>
       </section>
     </div>

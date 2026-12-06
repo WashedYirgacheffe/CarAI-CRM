@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/native-select";
 import { COUNTRY_TZ } from "@/lib/dashboard";
 import { countryName } from "@/lib/crm";
+import { timezoneDiffHours } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 
 const STORE_KEY = "crm.worldClock";
@@ -34,14 +35,7 @@ const WEEKDAY: Record<string, string> = { Mon: "周一", Tue: "周二", Wed: "�
 
 /** 时差（小时，可带 .5），正数表示比本地快 */
 function diffHours(tz: string, localTz: string, now: Date) {
-  const off = (z: string) => {
-    const s =
-      new Intl.DateTimeFormat("en-US", { timeZone: z, timeZoneName: "longOffset" }).formatToParts(now).find((x) => x.type === "timeZoneName")
-        ?.value ?? "GMT";
-    const m = /GMT([+-])(\d{2}):(\d{2})/.exec(s);
-    return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) + Number(m[3]) / 60) : 0;
-  };
-  return off(tz) - off(localTz);
+  return timezoneDiffHours(tz, localTz, now);
 }
 
 /**
