@@ -31,9 +31,11 @@ npm start        # 连线上 https://crm.caraicrm.com（或 CRM_URL=... npm star
 cd desktop
 npm run icons    # 改了图标才需要：build/icon-source.svg → icon.icns、菜单栏 trayTemplate*.png
 npm run dmg-bg   # 改了 DMG 说明文字才需要：scripts/make-dmg-bg.mjs → build/background.tiff
-npm run dist     # 出 release/ 下的 DMG + ZIP（arm64、x64）和 latest-mac.yml
-npm run dist:win # 出 Windows 安装程序 release/cheche-crm-<版本>-win-x64-setup.exe 和 latest.yml（在 Mac 上就能打，不需要 Wine）
-cd .. && pnpm desktop:publish   # 传到 OSS 的 desktop/ 目录（需要服务器同样的 OSS_* 环境变量）
+npm run dist            # 标准版 Mac（macOS 13+，Electron 45）：release/ 下 DMG + ZIP 和 latest-mac.yml
+npm run dist:mac-legacy # 旧版 Mac 兼容版（macOS 10.15–12，Electron 32）：release-legacy/ 下 DMG + ZIP 和 latest-mac-legacy.yml
+npm run dist:win        # Windows 安装程序（Win10/11）：release/ 下 .exe 和 latest.yml（在 Mac 上就能打，不需要 Wine）
+cd .. && pnpm desktop:publish                 # 发布标准版到 OSS desktop/
+cd .. && pnpm desktop:publish desktop/release-legacy  # 发布旧版 Mac 兼容版到 OSS desktop/（独立通道，不影响标准版）
 ```
 
 - **签名和公证**：有证书和 Apple 账号时自动进行。没有 `CSC_LINK` 时做 ad-hoc 签名并关掉 hardened runtime：

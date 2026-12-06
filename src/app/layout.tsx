@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Toaster } from "@/components/ui/sonner";
 import localFont from "next/font/local";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { BROWSER_COMPAT_SCRIPT } from "@/lib/browser-compat";
 import "@fontsource-variable/onest";
 import "@fontsource-variable/jetbrains-mono";
 import "./globals.css";
@@ -26,6 +27,13 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="zh-CN" className={`h-full antialiased ${funnel.variable} ${doto.variable}`}>
+      <head>
+        {/* 强制国内双核浏览器（360 / QQ / 搜狗等）优先使用极速内核，避免误落 IE 模式 */}
+        <meta name="renderer" content="webkit" />
+        <meta name="force-rendering" content="webkit" />
+        <meta httpEquiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+        <script dangerouslySetInnerHTML={{ __html: BROWSER_COMPAT_SCRIPT }} />
+      </head>
       <body className="min-h-full">
         <TooltipProvider>{children}</TooltipProvider>
         <Toaster richColors position="top-center" />

@@ -52,6 +52,7 @@ import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
 import { FOLLOW_METHODS, countryName, followMethodLabel, formatCustomerRemark, formatDate, formatDateTime, formatMoney, relativeDays, toLocalInput } from "@/lib/crm";
 import { COUNTRY_TZ } from "@/lib/dashboard";
+import { timezoneDiffHours } from "@/lib/timezone";
 import { CopyRemarkButton, GradeBadge, PendingCompanyBadge, StarRating, StatusBadge } from "@/components/crm/bits";
 import { CustomerForm, type CustomerOptionsProp, type EditableCustomer } from "@/components/crm/customer-form";
 import { ReleaseForm } from "@/components/crm/customer-table";
@@ -1071,20 +1072,14 @@ function LocalTime({ country, myTz }: { country: string; myTz: string }) {
     hour: "2-digit",
     minute: "2-digit",
     weekday: "short",
-    hourCycle: "h23",
+    hour12: false,
   }).formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  const hour = Number(get("hour"));
+  const hour = Number(get("hour")) % 24;
+  const hourStr = String(hour).padStart(2, "0");
   const weekday = get("weekday");
   const working = !["Sat", "Sun"].includes(weekday) && hour >= 9 && hour < 18;
-  const offset = (z: string) => {
-    const s =
-      new Intl.DateTimeFormat("en-US", { timeZone: z, timeZoneName: "longOffset" }).formatToParts(d).find((x) => x.type === "timeZoneName")?.value ??
-      "GMT";
-    const m = s.match(/GMT([+-])(\d{2}):?(\d{2})?/);
-    return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] ?? 0)) : 0;
-  };
-  const diff = (offset(zone) - offset(myTz)) / 60;
+  const diff = timezoneDiffHours(zone, myTz, d);
   const WEEK: Record<string, string> = { Mon: "周一", Tue: "周二", Wed: "周三", Thu: "周四", Fri: "周五", Sat: "周六", Sun: "周日" };
   return (
     <li
@@ -1096,7 +1091,7 @@ function LocalTime({ country, myTz }: { country: string; myTz: string }) {
         <span>
           当地{" "}
           <span className="text-foreground tabular-nums">
-            {get("hour")}:{get("minute")}
+            {hourStr}:{get("minute")}
           </span>{" "}
           {WEEK[weekday]}
         </span>

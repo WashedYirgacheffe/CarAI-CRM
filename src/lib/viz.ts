@@ -1,7 +1,7 @@
 // 图表共用的颜色与数字格式（前后端都能用）
 
 /** 数量用的中性灰阶（浅 → 深），亮度单调；橙色只留给每张图里那一个重点 */
-export const RAMP = ["oklch(0.88 0 0)", "oklch(0.75 0 0)", "oklch(0.56 0 0)", "oklch(0.32 0 0)"];
+export const RAMP = ["#d7d7d7", "#aeaeae", "#747474", "#333333"];
 
 const compactFmt = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
 export const compact = (n: number) => compactFmt.format(n);
@@ -10,7 +10,7 @@ export const yuan = (n: number) => `¥${compact(Math.round(n))}`;
 /** 分类色，固定顺序（与 globals.css 的 --chart-1..5 一致） */
 export const SERIES = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
 /** 「其他」/ 未设置 的中性灰 */
-export const OTHER = "oklch(0.86 0 0)";
+export const OTHER = "#d1d1d1";
 
 /** 单据状态的颜色名 → 图表色（同一状态在所有图里同色） */
 export const TONE: Record<string, string> = {

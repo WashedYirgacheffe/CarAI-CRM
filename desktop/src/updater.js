@@ -353,7 +353,10 @@ export function startUpdater({ crmUrl, onChange, onHideMainWindow, onQuitForUpda
   });
 
   async function fetchLatestManifest() {
-    const ymlName = process.platform === "darwin" ? "latest-mac.yml" : "latest.yml";
+    // Electron 32.x（macOS 10.15–12 兼容版）走独立的 latest-mac-legacy.yml，避免误升级到要求 macOS 13+ 的标准版
+    const electronMajor = Number.parseInt(String(process.versions.electron || "").split(".")[0] || "0", 10);
+    const isLegacyMac = process.platform === "darwin" && electronMajor > 0 && electronMajor < 40;
+    const ymlName = process.platform === "darwin" ? (isLegacyMac ? "latest-mac-legacy.yml" : "latest-mac.yml") : "latest.yml";
     const url = `${crmUrl}/api/desktop/update/${ymlName}?t=${Date.now()}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`服务器返回 HTTP ${res.status}`);

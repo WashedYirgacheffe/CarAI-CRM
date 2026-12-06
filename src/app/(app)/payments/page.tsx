@@ -25,7 +25,7 @@ export const metadata: Metadata = { title: "回款" };
 
 const PAGE_SIZE = 20;
 /** 未到期 → 逾期越久越红；最后一档「未设计划」用灰 */
-const AGING_COLORS = [RAMP[0], "oklch(0.83 0.12 85)", "oklch(0.72 0.15 60)", "oklch(0.62 0.18 35)", "oklch(0.52 0.19 25)", RAMP[1]];
+const AGING_COLORS = [RAMP[0], "#ecc76e", "#dc9047", "#cd5934", "#b02d2a", RAMP[1]];
 const TABS = [
   { key: "records", label: "收款记录" },
   { key: "due", label: "待收款订单" },

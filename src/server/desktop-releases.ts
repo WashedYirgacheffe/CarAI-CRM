@@ -12,6 +12,9 @@ export type DesktopReleases = {
   win: DesktopReleaseInfo;
   macArm64: DesktopReleaseInfo;
   macX64: DesktopReleaseInfo;
+  /** macOS 10.15–12 兼容版（Electron 32，独立通道，不影响 macOS 13+ 最新标准版） */
+  macLegacyArm64: DesktopReleaseInfo;
+  macLegacyX64: DesktopReleaseInfo;
 };
 
 let cache: { at: number; data: DesktopReleases } | null = null;
@@ -46,16 +49,20 @@ function parseYml(raw: string | null, archHint?: "arm64" | "x64"): DesktopReleas
 /** 从 OSS 读取最新桌面版清单（5 分钟内存缓存），供落地页下载中心动态展示 */
 export async function getDesktopReleases(): Promise<DesktopReleases> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.data;
-  const [winBuf, macBuf] = await Promise.all([
+  const [winBuf, macBuf, macLegacyBuf] = await Promise.all([
     getObject("desktop/latest.yml").catch(() => null),
     getObject("desktop/latest-mac.yml").catch(() => null),
+    getObject("desktop/latest-mac-legacy.yml").catch(() => null),
   ]);
   const winRaw = winBuf ? winBuf.toString("utf8") : null;
   const macRaw = macBuf ? macBuf.toString("utf8") : null;
+  const macLegacyRaw = macLegacyBuf ? macLegacyBuf.toString("utf8") : null;
   const data: DesktopReleases = {
     win: parseYml(winRaw),
     macArm64: parseYml(macRaw, "arm64"),
     macX64: parseYml(macRaw, "x64"),
+    macLegacyArm64: parseYml(macLegacyRaw, "arm64"),
+    macLegacyX64: parseYml(macLegacyRaw, "x64"),
   };
   cache = { at: Date.now(), data };
   return data;
