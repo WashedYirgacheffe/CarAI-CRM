@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { ImageUpload } from "@/components/crm/image-upload";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { useActionForm } from "@/hooks/use-action-form";
 import { CURRENCIES, formatDateTime } from "@/lib/crm";
@@ -17,6 +18,10 @@ type DocDefaults = {
   docEmail: string;
   docWebsite: string;
   docBankInfo: string;
+  docLogoUrl: string;
+  docStampUrl: string;
+  docSignatureUrl: string;
+  docSalesContact: string;
   docQuotationTerms: string;
   quotationValidDays: number;
 };
@@ -65,6 +70,34 @@ export function DocSettingsForm({ defaults: d }: { defaults: DocDefaults }) {
           <FieldLabel htmlFor="ds-bank">收款银行信息</FieldLabel>
           <Textarea id="ds-bank" name="docBankInfo" defaultValue={d.docBankInfo} rows={5} placeholder={BANK_PLACEHOLDER} />
           <FieldDescription>原样打印在报价单和 PI 底部</FieldDescription>
+        </Field>
+        <h2 className="pt-2 font-medium">公司 Logo、电子公章与签字</h2>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field>
+            <FieldLabel>公司 Logo</FieldLabel>
+            <ImageUpload name="docLogoUrl" defaultValue={d.docLogoUrl} />
+            <FieldDescription>可选，显示在 PI 抬头</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel>电子公章（透明底 PNG）</FieldLabel>
+            <ImageUpload name="docStampUrl" defaultValue={d.docStampUrl} />
+            <FieldDescription>叠加显示在 PI / CI / PL / 证明签章处</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel>默认手写签名（透明底 PNG）</FieldLabel>
+            <ImageUpload name="docSignatureUrl" defaultValue={d.docSignatureUrl} />
+            <FieldDescription>显示在电子公章旁</FieldDescription>
+          </Field>
+        </div>
+        <Field>
+          <FieldLabel htmlFor="ds-sales-contact">业务员底部联系行（PI 右下角）</FieldLabel>
+          <Input
+            id="ds-sales-contact"
+            name="docSalesContact"
+            defaultValue={d.docSalesContact}
+            placeholder="Mail address:fofo5@fofomedical.com / contact person:Cindy / Tel:+86-13599527496(wechat/whatsapp)"
+          />
+          <FieldDescription>对应公司 PI 样本右下角的业务员邮箱 / 联系人 / 微信电话行</FieldDescription>
         </Field>
         <h2 className="pt-2 font-medium">报价默认值</h2>
         <Field>

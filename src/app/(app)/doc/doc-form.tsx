@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { Building2, ChevronDown, Copy, LoaderCircle, Plus, Search, Trash2 } from "@/components/icons";
+import { toast } from "sonner";
+import { Building2, ChevronDown, Copy, ImageIcon, LoaderCircle, Plus, Search, Trash2, Upload, X } from "@/components/icons";
+import { uploadFile } from "@/components/crm/image-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -9,6 +11,7 @@ import { formatAmount } from "@/lib/docs";
 import {
   FIELDS,
   ITEM_COLS,
+  KEEP_CASE,
   TEMPLATES,
   UNITS,
   lineAmount,
@@ -23,6 +26,8 @@ import {
 } from "@/lib/trade-docs/schema";
 import { cn } from "@/lib/utils";
 import { customerPrefillAction, orderPrefillAction, searchProductsAction, searchSourcesAction } from "./actions";
+
+export { KEEP_CASE };
 
 type FieldMeta = { label: string; kind: string; options?: readonly string[]; placeholder?: string; hint?: string };
 
@@ -47,9 +52,6 @@ const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-
-/** 这些字段保留原样大小写（邮箱、网址、中文名） */
-export const KEEP_CASE = new Set<string>(["sellerNameCn", "sellerEmail", "sellerWebsite", "buyerEmail"]);
 
 /** 一个字段的输入：文本 / 多行 / 日期 / 数字 / 点选，下面是快速选项 */
 export function FieldInput({
@@ -124,7 +126,7 @@ export function FieldInput({
 
 // ── 从 CRM 带入 ──
 
-function SourcePicker({ onApply }: { onApply: (p: Partial<DocData>, label: string) => void }) {
+function SourcePicker({ onApply }: { onApply: (p: Partial<DocData>, label: string, meta?: { orderId?: string; customerId?: string }) => void }) {
   const [q, setQ] = useState("");
   const [res, setRes] = useState<Awaited<ReturnType<typeof searchSourcesAction>> | null>(null);
   const [pending, start] = useTransition();
@@ -136,8 +138,8 @@ function SourcePicker({ onApply }: { onApply: (p: Partial<DocData>, label: strin
   }, [q, open]);
   const pick = (kind: "order" | "customer", id: string, label: string) =>
     start(async () => {
-      const p = kind === "order" ? await orderPrefillAction(id) : await customerPrefillAction(id);
-      if (p) onApply(p, label);
+      const r = kind === "order" ? await orderPrefillAction(id) : await customerPrefillAction(id);
+      if (r) onApply(r.data, label, { orderId: r.orderId, customerId: r.customerId });
       setOpen(false);
       setQ("");
     });
@@ -153,11 +155,11 @@ function SourcePicker({ onApply }: { onApply: (p: Partial<DocData>, label: strin
           placeholder="从 CRM 带入：输入订单号或客户名"
           className="h-9 pl-9 text-[13px]"
         />
-        {pending && <LoaderCircle className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-muted-foreground" />}
+        {pending && <LoaderCircle className="absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground" />}
       </div>
       {open && res && (res.orders.length > 0 || res.customers.length > 0) && (
         <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-line bg-popover p-1 shadow-lg">
-          {res.orders.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">订单（带入买方、条款、明细、装箱、物流）</p>}
+          {res.orders.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">订单（带入买方、条款、英文品名明细、装箱、物流）</p>}
           {res.orders.map((o) => (
             <button
               key={o.id}
@@ -186,6 +188,68 @@ function SourcePicker({ onApply }: { onApply: (p: Partial<DocData>, label: strin
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// ── 产品图片上传控件（支持本地上传 + 链接直填） ──
+
+function ItemImageField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  async function onFile(f: File) {
+    setBusy(true);
+    try {
+      const url = await uploadFile(f);
+      onChange(url);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "图片上传失败");
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => inputRef.current?.click()}
+        className="relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line2 bg-muted/40 hover:border-foreground/30"
+        title="点击上传产品图片"
+      >
+        {value ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={value} alt="" className="size-full object-contain" />
+        ) : (
+          <ImageIcon className="size-4 text-muted-foreground" />
+        )}
+        {busy && (
+          <span className="absolute inset-0 flex items-center justify-center bg-background/70">
+            <LoaderCircle className="size-3.5" />
+          </span>
+        )}
+      </button>
+      <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="点左侧上传，或粘贴图片链接" className="h-8 flex-1 px-2 text-[12.5px]" />
+      <Button type="button" size="icon-xs" variant="outline" disabled={busy} onClick={() => inputRef.current?.click()} title="上传图片">
+        <Upload className="size-3" />
+      </Button>
+      {value && (
+        <Button type="button" size="icon-xs" variant="ghost" onClick={() => onChange("")} title="清除图片">
+          <X className="size-3" />
+        </Button>
+      )}
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void onFile(f);
+        }}
+      />
     </div>
   );
 }
@@ -222,7 +286,7 @@ function ProductAdd({ onAdd }: { onAdd: (it: DocItem) => void }) {
                 onAdd({
                   itemNo: p.sku,
                   name: (p.nameEn || p.name).toUpperCase(),
-                  desc: p.spec ?? undefined,
+                  spec: p.spec ?? undefined,
                   unit: (p.unit || "pcs").toUpperCase(),
                   unitPrice: String(p.price),
                   imageUrl: p.imageUrl ?? undefined,
@@ -243,9 +307,20 @@ function ProductAdd({ onAdd }: { onAdd: (it: DocItem) => void }) {
   );
 }
 
-function ItemsEditor({ cols, data, currency, onItems }: { cols: ItemCol[]; data: DocData; currency: string; onItems: (items: DocItem[]) => void }) {
+function ItemsEditor({
+  cols,
+  data,
+  currency,
+  onItems,
+}: {
+  cols: ItemCol[];
+  data: DocData;
+  currency: string;
+  onItems: (next: DocItem[] | ((prev: DocItem[]) => DocItem[])) => void;
+}) {
   const items = data.items;
-  const set = (i: number, k: ItemCol, v: string) => onItems(items.map((it, j) => (j === i ? { ...it, [k]: v } : it)));
+  // 用函数式更新，避免异步上传产品图完成时闭包旧值覆盖用户刚输入的产品文字
+  const set = (i: number, k: ItemCol, v: string) => onItems((prev) => prev.map((it, j) => (j === i ? { ...it, [k]: v } : it)));
   const t = totals(data);
   const showAmount = cols.includes("unitPrice");
   return (
@@ -266,7 +341,15 @@ function ItemsEditor({ cols, data, currency, onItems }: { cols: ItemCol[]; data:
           </div>
           <div className="grid grid-cols-6 gap-1.5">
             {cols.map((k) => {
-              const wide = k === "name" || k === "desc" || k === "imageUrl";
+              const wide = k === "name" || k === "desc" || k === "spec" || k === "imageUrl";
+              if (k === "imageUrl") {
+                return (
+                  <div key={k} className="col-span-6 space-y-0.5">
+                    <span className="text-[11px] text-muted-foreground">{ITEM_COLS[k]}</span>
+                    <ItemImageField value={it.imageUrl ?? ""} onChange={(v) => set(i, "imageUrl", v)} />
+                  </div>
+                );
+              }
               if (k === "unit") {
                 return (
                   <label key={k} className="col-span-2 space-y-0.5">
@@ -284,17 +367,12 @@ function ItemsEditor({ cols, data, currency, onItems }: { cols: ItemCol[]; data:
                 <label key={k} className={cn("space-y-0.5", wide ? "col-span-6" : "col-span-2")}>
                   <span className="text-[11px] text-muted-foreground">{ITEM_COLS[k]}</span>
                   {k === "desc" ? (
-                    <Textarea
-                      value={it[k] ?? ""}
-                      onChange={(e) => set(i, k, e.target.value)}
-                      className="min-h-9 rounded-lg px-2 py-1.5 text-[13px]"
-                    />
+                    <Textarea value={it[k] ?? ""} onChange={(e) => set(i, k, e.target.value)} className="min-h-9 rounded-lg px-2 py-1.5 text-[13px]" />
                   ) : (
                     <Input
                       value={it[k] ?? ""}
                       inputMode={["qty", "unitPrice", "cartons", "nw", "gw", "cbm"].includes(k) ? "decimal" : undefined}
                       onChange={(e) => set(i, k, k === "name" ? e.target.value.toUpperCase() : e.target.value)}
-                      placeholder={k === "imageUrl" ? "图片链接（可不填）" : undefined}
                       className={cn("h-8 px-2 text-[13px]", k === "name" && "uppercase")}
                     />
                   )}
@@ -317,8 +395,7 @@ function ItemsEditor({ cols, data, currency, onItems }: { cols: ItemCol[]; data:
       </div>
       {items.length > 0 && (
         <p className="text-[12px] text-muted-foreground tabular-nums">
-          合计：数量 {t.qty || 0}
-          {t.qtyUnit ? ` ${t.qtyUnit}` : ""}
+          合计：{t.mixedUnits ? "多单位明细（不合并数量）" : `数量 ${t.qty || 0}${t.qtyUnit ? ` ${t.qtyUnit}` : ""}`}
           {showAmount && ` · 金额 ${formatAmount(t.total, currency)}`}
           {t.packages ? ` · ${t.packages} 件` : ""}
           {t.gw ? ` · 毛重 ${t.gw} KG` : ""}
@@ -377,9 +454,9 @@ export function DocForm({
   type: DocType;
   data: DocData;
   onSet: (k: FieldKey, v: string) => void;
-  onItems: (items: DocItem[]) => void;
+  onItems: (next: DocItem[] | ((prev: DocItem[]) => DocItem[])) => void;
   onCharges: (c: DocCharge[]) => void;
-  onApply: (p: Partial<DocData>, label: string) => void;
+  onApply: (p: Partial<DocData>, label: string, meta?: { orderId?: string; customerId?: string }) => void;
   focusKey: { key: string; n: number } | null;
 }) {
   const t = TEMPLATES[type];
@@ -387,15 +464,13 @@ export function DocForm({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, { closed: boolean; at: number }>>({});
   const root = useRef<HTMLDivElement>(null);
-  // 从「还缺 N 项」点过来：所在分组强制展开（比上次手动收起更新就算数）
-  const focusGroup = focusKey ? t.groups.find((g) => g.fields.includes(focusKey.key as FieldKey))?.title ?? (focusKey.key === "items" ? "产品明细" : null) : null;
+  const focusGroup = focusKey ? (t.groups.find((g) => g.fields.includes(focusKey.key as FieldKey))?.title ?? (focusKey.key === "items" ? "产品明细" : null)) : null;
   const isClosed = (title: string) => {
     const c = collapsed[title];
     if (!c?.closed) return false;
     return !(focusKey && focusGroup === title && focusKey.n > c.at);
   };
 
-  // 滚动到那一项并聚焦
   useEffect(() => {
     if (!focusKey) return;
     const raf = requestAnimationFrame(() => {
@@ -419,7 +494,9 @@ export function DocForm({
             ? `按明细：${totalsNow.cbm}`
             : k === "draftAmount" && totalsNow.total
               ? `按发票：${totalsNow.total}`
-              : undefined;
+              : k === "drawee" && data.issuingBank
+                ? "留空将自动取开证行"
+                : undefined;
 
   const group = (title: string, body: React.ReactNode, count?: number) => {
     const closed = isClosed(title);
@@ -446,7 +523,7 @@ export function DocForm({
         <SourcePicker onApply={onApply} />
         <button type="button" onClick={() => setRulesOpen((v) => !v)} className="flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground">
           <ChevronDown className={cn("size-3.5 transition-transform", !rulesOpen && "-rotate-90")} />
-          {t.name}版式要点（按公司样本）
+          {t.name}版式要点（1:1 对标公司样板）
         </button>
         {rulesOpen && (
           <ul className="ml-4 list-disc space-y-0.5 text-[12px] text-muted-foreground">

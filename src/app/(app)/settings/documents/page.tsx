@@ -25,6 +25,10 @@ export default async function DocumentSettingsPage() {
             docEmail: t.docEmail ?? "",
             docWebsite: t.docWebsite ?? "",
             docBankInfo: t.docBankInfo ?? "",
+            docLogoUrl: t.docLogoUrl ?? "",
+            docStampUrl: t.docStampUrl ?? "",
+            docSignatureUrl: t.docSignatureUrl ?? "",
+            docSalesContact: t.docSalesContact ?? "",
             docQuotationTerms: t.docQuotationTerms ?? "",
             quotationValidDays: t.quotationValidDays,
           }}

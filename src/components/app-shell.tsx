@@ -14,6 +14,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  FileText,
   Inbox,
   KanbanSquare,
   LayoutDashboard,
@@ -58,6 +59,7 @@ const ICONS: Record<string, LucideIcon> = {
   BarChart3,
   Building2,
   CalendarClock,
+  FileText,
   Inbox,
   KanbanSquare,
   LayoutDashboard,
@@ -123,6 +125,8 @@ export function AppShell({
   const menu = active?.module.menu;
   const color = moduleColor(active?.module.key);
   const railRef = useSlideIndicator<HTMLElement>(active?.module.key);
+  // /doc 自带专属单据 AI 对话，隐藏全局悬浮 AiDock 避免双 AI 冲突和遮挡 A4 预览
+  const showGlobalAi = !!ai && pathname !== "/doc" && !pathname.startsWith("/doc/");
 
   return (
     <ModuleColorContext.Provider value={color}>
@@ -144,7 +148,7 @@ export function AppShell({
             <GlobalSearch />
           </div>
           <div className="flex items-center gap-0.5 md:gap-2">
-            {ai && (
+            {showGlobalAi && (
               // 手机上 AI 的固定入口：每个页面同一个位置，点开从底部拉起对话（电脑端是右下角的助手）
               <button
                 type="button"
@@ -221,7 +225,7 @@ export function AppShell({
         </div>
 
         <FilePreviewHost />
-        {ai && (
+        {showGlobalAi && ai && (
           <Suspense>
             <AiDock storageKey={ai} voiceAvailability={aiVoice} />
             <SelectionToolbar />

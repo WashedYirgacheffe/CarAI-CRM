@@ -17,6 +17,7 @@ export const MODULE_COLORS: Record<string, AgentPresetColor> = {
   social: "violet",
   opportunities: "violet",
   trade: "teal",
+  doc: "indigo",
   approvals: "rose",
   reports: "indigo",
   settings: "sky",

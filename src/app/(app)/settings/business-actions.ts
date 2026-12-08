@@ -232,6 +232,10 @@ const docSchema = z.object({
   docEmail: docOpt(200),
   docWebsite: docOpt(200),
   docBankInfo: docOpt(2000),
+  docLogoUrl: docOpt(500),
+  docStampUrl: docOpt(500),
+  docSignatureUrl: docOpt(500),
+  docSalesContact: docOpt(400),
   docQuotationTerms: docOpt(5000),
   quotationValidDays: z.coerce.number().int("请输入整数").min(0).max(365),
 });

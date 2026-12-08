@@ -26,7 +26,7 @@ model Tenant {
   poolBasis             String   @default("contact")
   /// 进公海前 N 天给负责人建提醒任务（0 = 不提醒）
   poolWarnDays          Int      @default(7)
-  // ── 单据抬头（报价单 / PI 上显示，英文） ──
+  // ── 单据抬头（报价单 / PI / 外贸单据） ──
   docCompanyName        String?
   docAddress            String?
   docPhone              String?
@@ -34,6 +34,14 @@ model Tenant {
   docWebsite            String?
   /// 收款银行信息，原样打印在 PI 上
   docBankInfo           String?
+  /// 单据公司 Logo（PNG/JPG URL）
+  docLogoUrl            String?
+  /// 公司电子公章（建议透明底 PNG URL）
+  docStampUrl           String?
+  /// 默认手写签名（建议透明底 PNG URL）
+  docSignatureUrl       String?
+  /// 默认业务员底部联系行（如 Mail address:... / contact person:... / Tel:...）
+  docSalesContact       String?
   /// 报价单默认条款
   docQuotationTerms     String?
   /// 报价单默认有效期（天）
@@ -114,6 +122,7 @@ model Tenant {
   auditLogs         AuditLog[]
   approvals         ApprovalRequest[]
   tradeDocs         TradeDoc[]
+  tradeDocTemplates TradeDocTemplate[]
 }
 
 enum UserStatus {
@@ -170,6 +179,7 @@ model User {
   socialThreads      SocialThread[]  @relation("SocialThreadAssignee")
   files              CrmFile[]
   tradeDocs          TradeDoc[]
+  tradeDocTemplates  TradeDocTemplate[]
 
   @@index([tenantId])
 }
@@ -2131,23 +2141,60 @@ model AuditLog {
 /// AI 单据工作台做出来的单据（PI / CI / PL / 托书 / 提单补料 / 产地证 / 装运通知 / 受益人证明 / 汇票 / 合同）。
 /// 内容整份存 JSON（字段见 src/lib/trade-docs/schema.ts），版式由代码按样本固定渲染。
 model TradeDoc {
-  id        String   @id @default(cuid())
-  tenantId  String
-  ownerId   String?
+  id         String   @id @default(cuid())
+  tenantId   String
+  ownerId    String?
+  /// 同一笔单据套装的分组 ID（互转/另存为同套单据时共用，互不覆盖）
+  setId      String?
+  /// 关联销售订单 ID（可选）
+  orderId    String?
+  /// 关联客户 ID（可选，用于一键归档到客户文件）
+  customerId String?
+  /// 绑定的企业自定义上传模板 ID（空 = 使用内置 1:1 精修模板）
+  templateId String?
   /// pi / ci / pl / sc / si / bl / co / sa / bc / bx
-  type      String
+  type       String
   /// 单据号（发票号 / 合同号 / 提单号…），列表和搜索用
-  no        String?
+  no         String?
   /// 买方名称，列表用
-  buyer     String?
-  data      Json
+  buyer      String?
+  data       Json
   /// AI 对话记录（只存给人看的部分）
-  chat      Json?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  chat       Json?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   owner  User?  @relation(fields: [ownerId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, ownerId, updatedAt])
+  @@index([tenantId, setId])
+  @@index([tenantId, orderId])
+}
+
+/// 企业自定义外贸单据模板（直接上传原版 .xlsx / .docx，由 AI 自动识别字段映射并支持微调，导出时 100% 保留原文件样式与红章签名）
+model TradeDocTemplate {
+  id          String   @id @default(cuid())
+  tenantId    String
+  createdById String?
+  name        String
+  /// pi / sc / ci / pl / si / bl / co / sa / bc / bx / multi
+  docType     String
+  fileName    String
+  /// xlsx / docx
+  fileFormat  String
+  storageKey  String
+  /// Excel 指定工作表名（空 = 全部或首个工作表）
+  sheetName   String?
+  /// 解析出的工作表/结构摘要
+  sheets      Json?
+  /// AI 自动识别并可由用户微调的字段映射规范
+  mapping     Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy User?  @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, docType, updatedAt])
 }

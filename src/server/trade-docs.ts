@@ -4,46 +4,93 @@ import { scopeOwnerIds } from "@/server/scope";
 import { can, type CurrentUser } from "@/server/auth";
 import { getOrderForUser } from "@/server/documents";
 import { round2 } from "@/lib/docs";
-import { type DocData, type DocItem, type DocType, isDocType, normalizeDoc } from "@/lib/trade-docs/schema";
+import { fmtDate, isDocType, normalizeDoc, type DocData, type DocItem, type DocType } from "@/lib/trade-docs/schema";
 
 /*
- * AI 单据工作台的数据：存取单据、从订单 / 客户 / 产品带数据。
+ * AI 单据工作台的数据：存取单据、单据套装（setId）、从订单 / 客户 / 产品带数据。
  * 单据只有负责人和其数据范围内的上级能看到（和报价单、订单的范围规则一致）。
  */
 
-export type TradeDocRow = { id: string; type: DocType; no: string | null; buyer: string | null; updatedAt: Date };
-export type ChatLog = { role: "user" | "assistant"; text: string; card?: unknown }[];
+export type TradeDocRow = {
+  id: string;
+  setId: string | null;
+  orderId: string | null;
+  customerId: string | null;
+  templateId: string | null;
+  type: DocType;
+  no: string | null;
+  buyer: string | null;
+  updatedAt: Date;
+};
+
+export type ChatLog = { role: "user" | "assistant"; text: string; card?: unknown; steps?: string[]; ms?: number }[];
+
+/** 是否有权使用外贸单据工作台（具备订单 / 报价单 / 客户任一查看权限即可；管理员默认拥有） */
+export function canUseTradeDocs(user: CurrentUser) {
+  return can(user, "order.view") || can(user, "quotation.view") || can(user, "customer.view");
+}
 
 async function ownerWhere(user: CurrentUser) {
   const ids = await scopeOwnerIds(user);
   return ids ? { ownerId: { in: ids } } : {};
 }
 
-/** 卖方默认值：来自「设置 → 单据设置」 */
+const cleanLines = (s: string | null | undefined) => (s ? s.replace(/\r\n/g, "\n").trim() : undefined);
+
+/** 卖方默认值：来自「设置 → 单据设置」（含 Logo、电子公章、手写签名与业务员底栏） */
 export async function sellerDefaults(tenantId: string): Promise<Partial<DocData>> {
   const t = await prisma.tenant.findUniqueOrThrow({
     where: { id: tenantId },
-    select: { name: true, docCompanyName: true, docAddress: true, docPhone: true, docEmail: true, docWebsite: true, docBankInfo: true },
+    select: {
+      name: true,
+      docCompanyName: true,
+      docAddress: true,
+      docPhone: true,
+      docEmail: true,
+      docWebsite: true,
+      docBankInfo: true,
+      docLogoUrl: true,
+      docStampUrl: true,
+      docSignatureUrl: true,
+      docSalesContact: true,
+    },
   });
   const out: Partial<DocData> = {
     sellerName: (t.docCompanyName || t.name).toUpperCase(),
-    sellerAddress: t.docAddress?.toUpperCase() ?? undefined,
-    sellerTel: t.docPhone ?? undefined,
-    sellerEmail: t.docEmail ?? undefined,
-    sellerWebsite: t.docWebsite ?? undefined,
-    bankInfo: t.docBankInfo ?? undefined,
+    sellerAddress: cleanLines(t.docAddress)?.toUpperCase(),
+    sellerTel: cleanLines(t.docPhone),
+    sellerEmail: cleanLines(t.docEmail),
+    sellerWebsite: cleanLines(t.docWebsite),
+    bankInfo: cleanLines(t.docBankInfo),
+    sellerLogoUrl: cleanLines(t.docLogoUrl),
+    sellerStampUrl: cleanLines(t.docStampUrl),
+    sellerSignatureUrl: cleanLines(t.docSignatureUrl),
+    sellerSalesContact: cleanLines(t.docSalesContact),
   };
   if (t.docCompanyName && t.name !== t.docCompanyName && /[一-龥]/.test(t.name)) out.sellerNameCn = t.name;
   for (const k of Object.keys(out) as (keyof typeof out)[]) if (!out[k]) delete out[k];
   return out;
 }
 
-export async function listTradeDocs(user: CurrentUser, take = 60): Promise<TradeDocRow[]> {
+export async function listTradeDocs(user: CurrentUser, opts?: { q?: string; setId?: string; take?: number }): Promise<TradeDocRow[]> {
+  const query = opts?.q?.trim();
   const rows = await tenantDb(user.tenantId).tradeDoc.findMany({
-    where: await ownerWhere(user),
+    where: {
+      ...(await ownerWhere(user)),
+      ...(opts?.setId ? { setId: opts.setId } : {}),
+      ...(query
+        ? {
+            OR: [
+              { no: { contains: query, mode: "insensitive" as const } },
+              { buyer: { contains: query, mode: "insensitive" as const } },
+              { type: { contains: query, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+    },
     orderBy: { updatedAt: "desc" },
-    take,
-    select: { id: true, type: true, no: true, buyer: true, updatedAt: true },
+    take: opts?.take ?? 120,
+    select: { id: true, setId: true, orderId: true, customerId: true, templateId: true, type: true, no: true, buyer: true, updatedAt: true },
   });
   return rows.filter((r) => isDocType(r.type)) as TradeDocRow[];
 }
@@ -51,7 +98,17 @@ export async function listTradeDocs(user: CurrentUser, take = 60): Promise<Trade
 export async function getTradeDoc(user: CurrentUser, id: string) {
   const r = await tenantDb(user.tenantId).tradeDoc.findFirst({ where: { id, ...(await ownerWhere(user)) } });
   if (!r || !isDocType(r.type)) return null;
-  return { id: r.id, type: r.type, data: normalizeDoc(r.data), chat: (Array.isArray(r.chat) ? r.chat : []) as ChatLog, updatedAt: r.updatedAt };
+  return {
+    id: r.id,
+    setId: r.setId,
+    orderId: r.orderId,
+    customerId: r.customerId,
+    templateId: r.templateId,
+    type: r.type,
+    data: normalizeDoc(r.data),
+    chat: (Array.isArray(r.chat) ? r.chat : []) as ChatLog,
+    updatedAt: r.updatedAt,
+  };
 }
 
 /** 国家代码 → 英文大写国名（单据用英文） */
@@ -94,8 +151,14 @@ function packOf(qty: number, p: ProductPack | null | undefined): Partial<DocItem
 
 const SHIP_MODE: Record<string, string> = { sea: "BY SEA", air: "BY AIR", express: "BY EXPRESS", rail: "BY RAIL", truck: "BY TRUCK" };
 
-/** 订单（+ 最近一票物流）→ 单据数据 */
-export async function orderPrefill(user: CurrentUser, orderId: string): Promise<Partial<DocData> | null> {
+export type PrefillResult = {
+  data: Partial<DocData>;
+  orderId?: string;
+  customerId?: string;
+};
+
+/** 订单（+ 最近一票物流）→ 单据数据（带 orderId / customerId 关联） */
+export async function orderPrefillWithMeta(user: CurrentUser, orderId: string): Promise<PrefillResult | null> {
   const o = await getOrderForUser(user, orderId);
   if (!o) return null;
   const productIds = o.items.map((i) => i.productId).filter(Boolean) as string[];
@@ -106,16 +169,18 @@ export async function orderPrefill(user: CurrentUser, orderId: string): Promise<
           select: { id: true, hsCode: true, cartonQty: true, cartonSize: true, grossWeight: true, netWeight: true, nameEn: true },
         })
       : [],
-    tenantDb(user.tenantId).customer.findFirst({ where: { id: o.customerId }, select: { country: true } }),
+    tenantDb(user.tenantId).customer.findFirst({ where: { id: o.customerId }, select: { country: true, website: true } }),
   ]);
   const pmap = new Map(products.map((p) => [p.id, p]));
   const items: DocItem[] = o.items.map((i) => {
     const qty = Number(i.quantity.toString());
     const p = i.productId ? pmap.get(i.productId) : null;
+    // 外贸单据优先取英文品名，避免直接带入中文商品名
+    const nameEn = (p?.nameEn || i.name || "").trim();
     return {
       itemNo: i.sku ?? undefined,
-      name: i.name,
-      desc: i.spec ?? undefined,
+      name: nameEn.toUpperCase(),
+      spec: i.spec ?? undefined,
       imageUrl: i.imageUrl ?? undefined,
       unit: (i.unit || "pcs").toUpperCase(),
       qty: String(qty),
@@ -130,22 +195,27 @@ export async function orderPrefill(user: CurrentUser, orderId: string): Promise<
   ].filter(Boolean) as DocData["charges"];
   const hs = [...new Set(items.map((i) => i.hsCode).filter(Boolean))];
   const s = o.shipments.filter((x) => x.status !== "CANCELLED").at(-1);
+  const itemsHaveCartons = items.some((i) => !!i.cartons);
+  const itemsHaveGw = items.some((i) => !!i.gw);
+  const itemsHaveCbm = items.some((i) => !!i.cbm);
+  const delivIso = isoDate(o.deliveryDate);
   const data: Partial<DocData> = {
     no: o.no,
     contractNo: o.no,
     date: isoDate(new Date()),
     buyerName: o.buyerName.toUpperCase(),
-    buyerAddress: o.buyerAddress?.toUpperCase() ?? undefined,
+    buyerAddress: cleanLines(o.buyerAddress)?.toUpperCase(),
     buyerContact: o.buyerContact ?? undefined,
     buyerTel: o.buyerPhone ?? undefined,
     buyerEmail: o.buyerEmail ?? undefined,
+    buyerWebsite: customer?.website ?? undefined,
     currency: o.currency,
     tradeTerm: o.tradeTerm ?? undefined,
     tradePlace: o.port?.toUpperCase() ?? undefined,
     paymentTerm: o.paymentTerm?.toUpperCase() ?? undefined,
-    deliveryTime: o.deliveryDate ? `BEFORE ${isoDate(o.deliveryDate)}` : undefined,
+    deliveryTime: delivIso ? `BEFORE ${fmtDate(delivIso, "upper")}` : undefined,
     marks: o.shippingMark ?? undefined,
-    terms: o.terms ?? undefined,
+    terms: cleanLines(o.terms),
     destCountry: countryEn(customer?.country),
     origin: "CHINA",
     hsCode: hs.length === 1 ? hs[0] : undefined,
@@ -153,6 +223,7 @@ export async function orderPrefill(user: CurrentUser, orderId: string): Promise<
     charges,
   };
   if (s) {
+    const ob = isoDate(s.atd ?? s.etd);
     Object.assign(data, {
       shipMode: SHIP_MODE[s.mode] ?? undefined,
       forwarder: s.forwarder ?? undefined,
@@ -170,26 +241,37 @@ export async function orderPrefill(user: CurrentUser, orderId: string): Promise<
         : undefined,
       loadingPort: s.portLoading?.toUpperCase() ?? undefined,
       dischargePort: s.portDischarge?.toUpperCase() ?? undefined,
-      onBoardDate: isoDate(s.atd ?? s.etd),
+      onBoardDate: ob,
+      blIssueDate: ob,
+      coDeclDate: ob,
       eta: isoDate(s.eta),
-      totalPackages: s.packages ? String(s.packages) : undefined,
-      totalGw: dec(s.grossWeight),
-      totalCbm: dec(s.volume),
+      // 仅在明细本身无装箱推算时写入表头总数，避免锁死明细修改后的自动求和
+      ...(s.packages && !itemsHaveCartons ? { totalPackages: String(s.packages) } : {}),
+      ...(dec(s.grossWeight) && !itemsHaveGw ? { totalGw: dec(s.grossWeight) } : {}),
+      ...(dec(s.volume) && !itemsHaveCbm ? { totalCbm: dec(s.volume) } : {}),
     });
   }
   for (const k of Object.keys(data) as (keyof DocData)[]) if (data[k] === undefined) delete data[k];
-  return data;
+  return { data, orderId: o.id, customerId: o.customerId };
 }
 
-/** 客户 → 买方信息 */
-export async function customerPrefill(user: CurrentUser, customerId: string): Promise<Partial<DocData> | null> {
+/** 订单 → 单据数据（兼容旧调用方） */
+export async function orderPrefill(user: CurrentUser, orderId: string): Promise<Partial<DocData> | null> {
+  const res = await orderPrefillWithMeta(user, orderId);
+  return res?.data ?? null;
+}
+
+/** 客户 → 买方信息（含 customerId） */
+export async function customerPrefillWithMeta(user: CurrentUser, customerId: string): Promise<PrefillResult | null> {
   if (!can(user, "customer.view")) return null;
   const c = await tenantDb(user.tenantId).customer.findFirst({
     where: { id: customerId, ...(await ownerWhere(user)) },
     select: {
+      id: true,
       name: true,
       address: true,
       country: true,
+      website: true,
       contacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }], take: 1, select: { name: true, email: true, phone: true } },
     },
   });
@@ -197,14 +279,20 @@ export async function customerPrefill(user: CurrentUser, customerId: string): Pr
   const ct = c.contacts[0];
   const out: Partial<DocData> = {
     buyerName: c.name.toUpperCase(),
-    buyerAddress: c.address?.toUpperCase() ?? undefined,
+    buyerAddress: cleanLines(c.address)?.toUpperCase(),
     buyerContact: ct?.name ?? undefined,
     buyerEmail: ct?.email ?? undefined,
     buyerTel: ct?.phone ?? undefined,
+    buyerWebsite: c.website ?? undefined,
     destCountry: countryEn(c.country),
   };
   for (const k of Object.keys(out) as (keyof DocData)[]) if (out[k] === undefined) delete out[k];
-  return out;
+  return { data: out, customerId: c.id };
+}
+
+export async function customerPrefill(user: CurrentUser, customerId: string): Promise<Partial<DocData> | null> {
+  const res = await customerPrefillWithMeta(user, customerId);
+  return res?.data ?? null;
 }
 
 // ── 给 AI 和表单下拉用的查找 ──

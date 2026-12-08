@@ -255,15 +255,20 @@
   background-size: 4px 4px;
 }
 
-/* 单据打印：A4，去掉浏览器默认页边距里的页眉页脚 */
+/* 单据打印：A4，页边距与屏幕预览 Sheet 的 p-[12mm] 保持完全一致，确保折行与分页零偏差 */
 @media print {
   @page {
     size: A4;
-    margin: 12mm 10mm;
+    margin: 12mm;
   }
   html,
   body {
     background: #fff !important;
+  }
+  .trade-doc,
+  .trade-doc * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   [data-sonner-toaster] {
     display: none !important;

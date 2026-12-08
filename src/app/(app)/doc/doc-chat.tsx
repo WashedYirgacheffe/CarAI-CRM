@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, FileText, Square } from "@/components/icons";
+import { toast } from "sonner";
+import { ArrowUp, Check, ChevronDown, FileText, LoaderCircle, Paperclip, Square, Undo2, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { WorkLine, WorkSummary } from "@/components/ai/agent-bits";
+import type { VoiceAvailability } from "@/components/ai/ai-dock";
 import { RichText } from "@/components/ai/ai-visual";
 import { AiMascot } from "@/components/ai/ai-look";
+import { VoiceHoldHud, VoiceListeningBar, VoiceMicButton } from "@/components/ai/voice-controls";
+import { useVoiceInput } from "@/hooks/use-voice-input";
 import { noAutofill } from "@/lib/no-autofill";
-import { DOC_TYPES, TEMPLATES, isFieldKey, type DocData, type DocPatch, type DocType } from "@/lib/trade-docs/schema";
-import type { DocCard, DocEvent } from "@/server/doc-ai";
+import { DOC_TYPES, KEEP_CASE, TEMPLATES, isFieldKey, type DocData, type DocPatch, type DocType } from "@/lib/trade-docs/schema";
+import type { DocAttachment, DocCard, DocEvent } from "@/server/doc-ai";
 import { cn } from "@/lib/utils";
 import { FieldInput } from "./doc-form";
 
@@ -23,6 +27,10 @@ export type ChatMsg = {
   steps?: string[];
   ms?: number;
   error?: string;
+  changed?: string[];
+  /** 本轮 AI 修改前的单据快照（支持一键撤销） */
+  undoData?: DocData;
+  undone?: boolean;
 };
 
 /** 发给模型的历史：卡片折成一句话，思考过程不带 */
@@ -78,8 +86,14 @@ function CardView({ card, live, onSubmit }: { card: ChatCard; live: boolean; onS
             </label>
             <FieldInput
               id={`card-${f.key}`}
-              meta={{ label: f.label, kind: f.key === "doc_type" ? "select" : f.kind, options: f.key === "doc_type" && !f.options ? DOC_TYPES.map((t) => TEMPLATES[t].name) : f.options, placeholder: f.placeholder }}
+              meta={{
+                label: f.label,
+                kind: f.key === "doc_type" ? "select" : f.kind,
+                options: f.key === "doc_type" && !f.options ? DOC_TYPES.map((t) => TEMPLATES[t].name) : f.options,
+                placeholder: f.placeholder,
+              }}
               value={values[f.key] ?? ""}
+              upper={!KEEP_CASE.has(f.key) && f.key !== "items_text"}
               onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))}
             />
           </div>
@@ -138,14 +152,18 @@ function Message({
   status,
   since,
   canCard,
+  canUndo,
   onCard,
+  onUndo,
 }: {
   m: ChatMsg;
   live: boolean;
   status: string;
   since?: number;
   canCard: boolean;
+  canUndo: boolean;
   onCard: (values: Record<string, string>) => void;
+  onUndo: () => void;
 }) {
   if (m.role === "user") {
     return (
@@ -163,6 +181,24 @@ function Message({
         {m.thinking && <Thinking text={m.thinking} live={live && !m.text && !m.card} />}
         {m.text && <RichText text={m.text} />}
         {m.error && <p className="text-[13px] text-destructive">{m.error}</p>}
+        {!live && !!m.changed?.length && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-muted/40 px-2.5 py-1.5 text-[12px] text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">
+              已更新：{m.changed.slice(0, 8).join("、")}
+              {m.changed.length > 8 ? ` 等 ${m.changed.length} 项` : ""}
+            </span>
+            {canUndo && m.undoData && !m.undone && (
+              <button
+                type="button"
+                onClick={onUndo}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-foreground hover:bg-card"
+              >
+                <Undo2 className="size-3" /> 撤销
+              </button>
+            )}
+            {m.undone && <span className="shrink-0 text-[11px] text-muted-foreground">已撤销</span>}
+          </div>
+        )}
         {m.card && <CardView card={m.card} live={canCard} onSubmit={onCard} />}
         {live && <WorkLine status={status || "正在思考"} since={since} />}
         {!live && !!m.steps?.length && <WorkSummary name={AI_NAME} steps={m.steps} ms={m.ms} />}
@@ -175,7 +211,7 @@ function Message({
 
 const SUGGESTIONS: { label: string; text: string; send?: boolean }[] = [
   { label: "按订单出一套单据", text: "帮我按最近一张订单做形式发票，再告诉我还能接着出哪些单据", send: true },
-  { label: "贴信用证出全套议付单据", text: "下面是信用证原文，请按 L/C 要求帮我做全套议付单据：\n\n" },
+  { label: "贴信用证出全套议付单据", text: "下面是信用证原文，请按 L/C 要求帮我做商业发票并把全套共用信息填好：\n\n" },
   { label: "做装箱单", text: "我要做一份装箱单", send: true },
   { label: "做订舱托书", text: "帮我做一份订舱托书（Booking Note）", send: true },
   { label: "做受益人证明", text: "帮我按信用证 46A 做受益人证明", send: true },
@@ -187,7 +223,10 @@ export function DocChat({
   messages,
   setMessages,
   enabled,
+  voiceAvailability = "off",
+  voiceStorageKey = "crm-ai:doc",
   onPatch,
+  onRestore,
   onType,
   onTurnEnd,
 }: {
@@ -196,22 +235,46 @@ export function DocChat({
   messages: ChatMsg[];
   setMessages: (f: (m: ChatMsg[]) => ChatMsg[]) => void;
   enabled: boolean;
+  voiceAvailability?: VoiceAvailability;
+  voiceStorageKey?: string;
   onPatch: (p: DocPatch) => void;
+  onRestore: (d: DocData) => void;
   onType: (t: DocType) => void;
   onTurnEnd: () => void;
 }) {
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<DocAttachment[]>([]);
+  const [extracting, setExtracting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [holdHud, setHoldHud] = useState({ holding: false, canceling: false });
   const [status, setStatus] = useState("");
   const [since, setSince] = useState<number>();
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const stick = useRef(true);
   const latest = useRef({ type, data, messages });
   useLayoutEffect(() => {
     latest.current = { type, data, messages };
   });
+
+  const showVoice = enabled && voiceAvailability !== "off";
+  const voiceReady = enabled && voiceAvailability === "ready";
+  const sendRef = useRef<(raw: string) => void>(() => {});
+  const voice = useVoiceInput({
+    storageKey: voiceStorageKey,
+    enabled: voiceReady,
+    onText: (next) => setInput(next),
+    onSubmit: (text) => sendRef.current(text),
+  });
+  const voiceDetachRef = useRef(voice.detach);
+  useEffect(() => {
+    voiceDetachRef.current = voice.detach;
+  });
+  useEffect(() => {
+    if (busy) voiceDetachRef.current();
+  }, [busy]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -225,17 +288,52 @@ export function DocChat({
       return last?.role === "assistant" ? [...ms.slice(0, -1), f(last)] : ms;
     });
 
+  async function onAttachFiles(files: FileList | File[]) {
+    const picked = Array.from(files).slice(0, Math.max(0, 4 - attachments.length));
+    if (!picked.length) return;
+    setExtracting(true);
+    try {
+      for (const f of picked) {
+        const fd = new FormData();
+        fd.set("file", f);
+        const res = await fetch("/api/ai/doc/extract", { method: "POST", body: fd });
+        const json = (await res.json().catch(() => ({}))) as DocAttachment & { error?: string };
+        if (!res.ok) {
+          toast.error(`${f.name}：${json.error || "解析失败"}`);
+          continue;
+        }
+        setAttachments((list) => [
+          ...list,
+          {
+            name: json.name,
+            mime: json.mime,
+            ...(json.text ? { text: json.text } : {}),
+            ...(json.imageDataUrl ? { imageDataUrl: json.imageDataUrl } : {}),
+            ...(json.imageDataUrls?.length ? { imageDataUrls: json.imageDataUrls } : {}),
+          },
+        ]);
+      }
+    } finally {
+      setExtracting(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
   async function send(raw: string, opts?: { type?: DocType | null; data?: DocData }) {
     const message = raw.trim();
-    if (!message || busy || !enabled) return;
+    const curAtts = opts ? [] : attachments;
+    if ((!message && !curAtts.length) || busy || !enabled) return;
     const history = historyOf(latest.current.messages);
+    const snapshotBefore = structuredClone(opts?.data ?? latest.current.data);
     const started = Date.now();
+    const displayText = [message, ...curAtts.map((a) => `📎 ${a.name}`)].filter(Boolean).join("\n");
     stick.current = true;
     setInput("");
+    if (!opts) setAttachments([]);
     setBusy(true);
     setStatus("正在思考");
     setSince(started);
-    setMessages((ms) => [...ms, { role: "user", text: message }, { role: "assistant", text: "", steps: [] }]);
+    setMessages((ms) => [...ms, { role: "user", text: displayText }, { role: "assistant", text: "", steps: [], changed: [] }]);
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
@@ -245,8 +343,9 @@ export function DocChat({
         body: JSON.stringify({
           type: opts?.type !== undefined ? opts.type : latest.current.type,
           data: opts?.data ?? latest.current.data,
-          message,
+          message: message || "请解析上传的资料并帮我填写单据。",
           history,
+          ...(curAtts.length ? { attachments: curAtts } : {}),
         }),
         signal: ctrl.signal,
       });
@@ -265,13 +364,18 @@ export function DocChat({
             break;
           case "status":
             setStatus(e.text);
-            update((m) => ({ ...m, steps: [...(m.steps ?? []), e.text] }));
+            update((m) => ({ ...m, steps: [...(m.steps ?? []), e.done || e.text] }));
             break;
           case "type":
             onType(e.type);
             break;
           case "patch":
             onPatch(e.patch);
+            update((m) => ({
+              ...m,
+              undoData: m.undoData ?? snapshotBefore,
+              changed: [...new Set([...(m.changed ?? []), ...(e.changed ?? [])])],
+            }));
             break;
           case "card":
             update((m) => ({ ...m, card: e.card }));
@@ -305,12 +409,11 @@ export function DocChat({
       setBusy(false);
       setStatus("");
       update((m) => ({ ...m, text: m.text.trim(), ms: Date.now() - started }));
-      // 工作台在这一轮的状态落地后再保存
       onTurnEnd();
     }
   }
 
-  /** 卡片提交：能对上字段的直接写进单据，再把填了什么告诉 AI 让它接着做 */
+  /** 卡片提交：严格遵守 KEEP_CASE，不误把邮箱/网址转大写 */
   function submitCard(idx: number, values: Record<string, string>) {
     const card = messages[idx]?.card;
     if (!card) return;
@@ -327,7 +430,9 @@ export function DocChat({
           nextType = t;
           onType(t);
         }
-      } else if (isFieldKey(f.key)) set[f.key] = f.kind === "date" ? v : v.toUpperCase();
+      } else if (isFieldKey(f.key)) {
+        set[f.key] = f.kind === "date" || KEEP_CASE.has(f.key) ? v : v.toUpperCase();
+      }
       lines.push(`- ${f.label}：${v}`);
     }
     let nextData = latest.current.data;
@@ -340,8 +445,23 @@ export function DocChat({
     void send(msg, { type: nextType ?? latest.current.type, data: nextData });
   }
 
+  function undoMessage(idx: number) {
+    const target = messages[idx];
+    if (!target?.undoData) return;
+    onRestore(target.undoData);
+    setMessages((ms) => ms.map((m, j) => (j === idx ? { ...m, undone: true } : m)));
+    toast.success("已撤销本轮 AI 修改");
+  }
+
+  useEffect(() => {
+    sendRef.current = (text) => {
+      void send(text);
+    };
+  });
+
   const empty = messages.length === 0;
   const lastCardIdx = messages.findLastIndex((m) => !!m.card);
+  const lastUndoIdx = messages.findLastIndex((m) => !!m.undoData && !m.undone);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -360,7 +480,7 @@ export function DocChat({
               <p className="text-[15px] font-medium">我是{AI_NAME}，告诉我要做什么单据</p>
             </div>
             <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-              说订单号、客户名，或者直接贴信用证、客户邮件、装箱数据。我会从 CRM 里查能查到的，缺的发卡片让你点选补全，版式照公司样本排好，右边随时可改。
+              说订单号、客户名，或点下方回形针直接上传信用证 PDF、Excel 装箱单、Word、截图。我会查 CRM、核对不符点，并按公司 1:1 模板或你上传的原版模板填好。
             </p>
             <div className="mt-4 flex flex-col items-start gap-1.5">
               {SUGGESTIONS.map((s) => (
@@ -391,7 +511,9 @@ export function DocChat({
               status={status}
               since={since}
               canCard={!busy && i === lastCardIdx}
+              canUndo={!busy && i === lastUndoIdx}
               onCard={(v) => submitCard(i, v)}
+              onUndo={() => undoMessage(i)}
             />
           ))
         )}
@@ -400,35 +522,144 @@ export function DocChat({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (voice.active) {
+            void voice.finish({ submit: true });
+            return;
+          }
           void send(input);
         }}
-        className="shrink-0 border-t border-line px-3 pt-2.5 pb-3"
+        className="relative shrink-0 border-t border-line px-3 pt-2.5 pb-3"
       >
         {!enabled && <p className="mb-2 text-[12px] text-muted-foreground">AI 还没开通或没有使用权限，可以先用「填表」做单据。</p>}
-        <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-card px-3 py-1.5 shadow-e1 focus-within:border-foreground/25">
+        {showVoice && (
+          <VoiceHoldHud
+            open={holdHud.holding || (voice.holdMode && voice.active)}
+            status={voice.status}
+            level={voice.level}
+            duration={voice.duration}
+            spoken={voice.spoken}
+            canceling={holdHud.canceling}
+            autoSend={voice.autoSend}
+          />
+        )}
+        {showVoice && !voice.holdMode && (
+          <VoiceListeningBar
+            status={voice.status}
+            level={voice.level}
+            duration={voice.duration}
+            autoSend={voice.autoSend}
+            onToggleAutoSend={voice.setAutoSend}
+            onCancel={voice.cancel}
+            onFinish={() => void voice.finish()}
+          />
+        )}
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((a, i) => (
+              <span key={`${a.name}-${i}`} className="inline-flex max-w-full items-center gap-1 rounded-full border border-line2 bg-muted/50 px-2.5 py-0.5 text-[12px]">
+                <Paperclip className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate">{a.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachments((list) => list.filter((_, j) => j !== i))}
+                  className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="flex items-end gap-1.5 rounded-2xl border border-line2 bg-card px-2.5 py-1.5 shadow-e1 focus-within:border-foreground/25">
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept=".pdf,.xlsx,.xls,.docx,.doc,.txt,.csv,.png,.jpg,.jpeg,.webp"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) void onAttachFiles(e.target.files);
+            }}
+          />
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            disabled={!enabled || busy || extracting || attachments.length >= 4}
+            onClick={() => fileRef.current?.click()}
+            title="上传 L/C PDF、Excel 装箱单、Word 或截图"
+            aria-label="上传参考文件"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+          >
+            {extracting ? <LoaderCircle className="size-4" /> : <Paperclip className="size-4" />}
+          </Button>
           <textarea
             {...noAutofill}
             ref={inputRef}
             value={input}
             rows={1}
             disabled={!enabled}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              if (voice.active) voice.detach();
+              setInput(e.target.value);
+            }}
+            onPaste={(e) => {
+              const pasted = [...e.clipboardData.files];
+              if (pasted.length) {
+                e.preventDefault();
+                void onAttachFiles(pasted);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void send(input);
+                if (voice.active) {
+                  void voice.finish({ submit: true });
+                } else {
+                  void send(input);
+                }
               }
             }}
-            placeholder={type ? `跟${AI_NAME}说要改什么，或贴资料进来…` : "要做什么单据？可以直接贴信用证或订单资料"}
+            placeholder={
+              voice.active
+                ? voice.status === "connecting"
+                  ? "正在连接语音识别…"
+                  : voice.status === "finishing"
+                    ? "正在收尾识别…"
+                    : "正在听你说话…"
+                : type
+                  ? `跟${AI_NAME}说要改什么，或上传/粘贴 L/C、装箱单、截图…`
+                  : "要做什么单据？可上传/粘贴信用证 PDF、截图或语音口述"
+            }
             aria-label={`对${AI_NAME}说`}
             className="field-sizing-content max-h-40 min-h-9 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-6 outline-none placeholder:text-muted-foreground max-md:text-base"
           />
+          {showVoice && (
+            <VoiceMicButton
+              status={voice.status}
+              busy={busy}
+              configured={voiceReady}
+              autoSend={voice.autoSend}
+              onStartTap={() => void voice.start(input, { hold: false })}
+              onStartHold={() => void voice.start(input, { hold: true })}
+              onFinish={(opts) => void voice.finish(opts)}
+              onCancel={voice.cancel}
+              onHoldStateChange={setHoldHud}
+            />
+          )}
           {busy ? (
             <Button type="button" size="icon-sm" variant="outline" onClick={() => abort.current?.abort()} aria-label="停止" title="停止">
               <Square className="size-4 [&_rect]:fill-current" />
             </Button>
           ) : (
-            <Button type="submit" size="icon-sm" variant="brand" disabled={!input.trim() || !enabled} aria-label="发送" title="发送（Enter）">
+            <Button
+              type="submit"
+              size="icon-sm"
+              variant="brand"
+              disabled={(!input.trim() && !attachments.length && !voice.active) || !enabled}
+              aria-label="发送"
+              title="发送（Enter）"
+            >
               <ArrowUp />
             </Button>
           )}

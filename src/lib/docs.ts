@@ -181,10 +181,44 @@ export function integerToWords(n: number): string {
   return parts.join(" ");
 }
 
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: "$",
+  EUR: "€",
+  CNY: "¥",
+  GBP: "£",
+  JPY: "¥",
+  AUD: "A$",
+  CAD: "C$",
+  HKD: "HK$",
+};
+
+const ZERO_DECIMAL_CURRENCIES = new Set(["JPY"]);
+
+export function currencySymbol(currency?: string) {
+  return (currency && CURRENCY_SYMBOLS[currency.toUpperCase()]) || (currency ? `${currency.toUpperCase()} ` : "$");
+}
+
+/** 带币种符号的金额，如 $22,920.00 / ¥44.55（对标公司样本 PI / CI） */
+export function formatMoneySymbol(amount: number | string, currency = "USD") {
+  const n = typeof amount === "string" ? Number(amount) : amount;
+  if (!Number.isFinite(n)) return "";
+  const neg = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  const dec = ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase()) ? 0 : 2;
+  const s = new Intl.NumberFormat("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }).format(abs);
+  return `${neg}${currencySymbol(currency)}${s}`;
+}
+
 export function amountInWords(amount: number | string, currency: string) {
-  const n = round2(Math.abs(Number(amount)));
+  const raw = Number(amount);
+  if (!Number.isFinite(raw) || raw <= 0) return "";
+  const code = currency.toUpperCase();
+  const cur = CURRENCY_WORDS[code] ?? code;
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) {
+    return `SAY ${cur} ${integerToWords(Math.round(raw))} ONLY`;
+  }
+  const n = round2(raw);
   const whole = Math.floor(n);
   const cents = Math.round((n - whole) * 100);
-  const cur = CURRENCY_WORDS[currency] ?? currency;
   return `SAY ${cur} ${integerToWords(whole)}${cents ? ` AND CENTS ${integerToWords(cents)}` : ""} ONLY`;
 }

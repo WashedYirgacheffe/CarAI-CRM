@@ -91,6 +91,13 @@ export const NAV: NavModule[] = [
       },
     ],
   },
+  {
+    key: "doc",
+    title: "单据",
+    href: "/doc",
+    icon: "FileText",
+    anyPermission: ["order.view", "quotation.view", "customer.view"],
+  },
   { key: "approvals", title: "审批", href: "/approvals", icon: "Stamp", badge: "approvals" },
   { key: "reports", title: "团队数据", href: "/reports", icon: "BarChart3", permission: "report.view" },
   { key: "settings", title: "设置", href: "/settings", icon: "Settings", menu: [] },
