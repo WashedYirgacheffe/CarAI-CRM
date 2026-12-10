@@ -9,6 +9,8 @@ import {
   parseNum,
   totals,
 } from "@/lib/trade-docs/schema";
+import { anchorOf, shiftDocxRef, shiftedRow, TEMPLATE_NAME_RE } from "@/lib/trade-docs/fill-types";
+import { fillReducer } from "@/app/(app)/doc/fill-state";
 
 describe("trade-docs schema & calculations", () => {
   it("does not sum mixed-unit quantities and calculates exact 3-decimal CBM", () => {
@@ -91,5 +93,34 @@ describe("trade-docs schema & calculations", () => {
     assert.equal(formatMoneySymbol(44.55, "CNY"), "¥44.55");
     assert.equal(amountInWords(-100, "USD"), "");
     assert.equal(amountInWords(1500, "JPY"), "SAY JAPANESE YEN ONE THOUSAND FIVE HUNDRED ONLY");
+  });
+});
+
+describe("trade-docs direct fill helpers & reducer", () => {
+  it("shifts xlsx/docx refs and matches template names accurately", () => {
+    assert.deepEqual(anchorOf([{ r1: 4, c1: 2, r2: 4, c2: 4 }], 4, 3), { r: 4, c: 2 });
+    assert.equal(shiftedRow(15, { start: 11, sample: 2 }, 4), 17);
+    assert.equal(shiftedRow(10, { start: 11, sample: 2 }, 4), 10);
+    assert.equal(shiftDocxRef("t:0:r:5:c:1", { table: 0, start: 2, sample: 1 }, 4), "t:0:r:8:c:1");
+    assert.equal(TEMPLATE_NAME_RE.test("ISF Form Blank.xlsx"), true);
+    assert.equal(TEMPLATE_NAME_RE.test("Packing List 2026.xlsx"), false);
+  });
+
+  it("accumulates streaming fill events and preserves base values across follow-up edits", () => {
+    const tpl = { key: "t1/doc-fill/tpl-1.xlsx", name: "ISF Form Blank.xlsx", format: "xlsx" as const };
+    let st = fillReducer(null, { type: "start", template: tpl, data: [], continueFrom: false });
+    assert.ok(st);
+    assert.equal(st.phase, "reading");
+    st = fillReducer(st, { type: "event", e: { t: "write", ref: "B4", v: "ACME CORP", label: "买方" } });
+    assert.equal(st!.phase, "filling");
+    assert.equal(st!.tasks.length, 1);
+    assert.equal(st!.writes[0].v, "ACME CORP");
+    st = fillReducer(st, { type: "event", e: { t: "missing", items: [{ ref: "E6", label: "船名航次" }] } });
+    assert.equal(st!.missing.length, 1);
+    // Multi-turn follow-up preserves base writes
+    const st2 = fillReducer(st, { type: "start", template: tpl, data: [], continueFrom: true });
+    assert.equal(st2!.run, 2);
+    assert.equal(st2!.base.writes["B4"], "ACME CORP");
+    assert.equal(st2!.tasks.length, 0);
   });
 });

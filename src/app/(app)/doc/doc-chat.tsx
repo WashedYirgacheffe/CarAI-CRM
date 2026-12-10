@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ArrowUp, Check, ChevronDown, FileText, LoaderCircle, Paperclip, Square, Undo2, X } from "@/components/icons";
+import { ArrowUp, Check, ChevronDown, Download, FileSpreadsheet, FileText, LoaderCircle, Paperclip, Square, Undo2, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { WorkLine, WorkSummary } from "@/components/ai/agent-bits";
 import type { VoiceAvailability } from "@/components/ai/ai-dock";
@@ -12,9 +12,11 @@ import { VoiceHoldHud, VoiceListeningBar, VoiceMicButton } from "@/components/ai
 import { useVoiceInput } from "@/hooks/use-voice-input";
 import { noAutofill } from "@/lib/no-autofill";
 import { DOC_TYPES, KEEP_CASE, TEMPLATES, isFieldKey, type DocData, type DocPatch, type DocType } from "@/lib/trade-docs/schema";
+import { TEMPLATE_NAME_RE, type FillEvent, type FillPrior, type FillTemplateRef } from "@/lib/trade-docs/fill-types";
 import type { DocAttachment, DocCard, DocEvent } from "@/server/doc-ai";
 import { cn } from "@/lib/utils";
 import { FieldInput } from "./doc-form";
+import { fillFileUrl, type FillAction, type FillState } from "./fill-state";
 
 export const AI_NAME = "车车AI";
 
@@ -31,6 +33,8 @@ export type ChatMsg = {
   /** 本轮 AI 修改前的单据快照（支持一键撤销） */
   undoData?: DocData;
   undone?: boolean;
+  /** 模板直填生成的文件 */
+  fillFile?: { key: string; name: string; format: "xlsx" | "docx" };
 };
 
 /** 发给模型的历史：卡片折成一句话，思考过程不带 */
@@ -153,6 +157,7 @@ function Message({
   since,
   canCard,
   canUndo,
+  officePdfEnabled,
   onCard,
   onUndo,
 }: {
@@ -162,6 +167,7 @@ function Message({
   since?: number;
   canCard: boolean;
   canUndo: boolean;
+  officePdfEnabled?: boolean;
   onCard: (values: Record<string, string>) => void;
   onUndo: () => void;
 }) {
@@ -199,6 +205,28 @@ function Message({
             {m.undone && <span className="shrink-0 text-[11px] text-muted-foreground">已撤销</span>}
           </div>
         )}
+        {!live && m.fillFile && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-card px-3 py-2 text-[12.5px] shadow-e1">
+            {m.fillFile.format === "xlsx" ? (
+              <FileSpreadsheet className="size-4 shrink-0 text-ok" />
+            ) : (
+              <FileText className="size-4 shrink-0 text-brand" />
+            )}
+            <span className="min-w-0 flex-1 truncate font-medium">{m.fillFile.name}</span>
+            <Button size="xs" variant="brand" asChild>
+              <a href={fillFileUrl(m.fillFile)} download={m.fillFile.name}>
+                <Download className="size-3" /> 下载 .{m.fillFile.format}
+              </a>
+            </Button>
+            {officePdfEnabled && (
+              <Button size="xs" variant="outline" asChild>
+                <a href={fillFileUrl(m.fillFile, "pdf")} download={m.fillFile.name.replace(/\.(xlsx|docx)$/i, ".pdf")}>
+                  <FileText className="size-3" /> PDF
+                </a>
+              </Button>
+            )}
+          </div>
+        )}
         {m.card && <CardView card={m.card} live={canCard} onSubmit={onCard} />}
         {live && <WorkLine status={status || "正在思考"} since={since} />}
         {!live && !!m.steps?.length && <WorkSummary name={AI_NAME} steps={m.steps} ms={m.ms} />}
@@ -210,11 +238,11 @@ function Message({
 // ── 对话面板 ──
 
 const SUGGESTIONS: { label: string; text: string; send?: boolean }[] = [
+  { label: "模板 A + 数据 B 直接填表", text: "请把数据文件里的信息直接填进模板，缺失项先留空并在最后列给我" },
   { label: "按订单出一套单据", text: "帮我按最近一张订单做形式发票，再告诉我还能接着出哪些单据", send: true },
   { label: "贴信用证出全套议付单据", text: "下面是信用证原文，请按 L/C 要求帮我做商业发票并把全套共用信息填好：\n\n" },
   { label: "做装箱单", text: "我要做一份装箱单", send: true },
   { label: "做订舱托书", text: "帮我做一份订舱托书（Booking Note）", send: true },
-  { label: "做受益人证明", text: "帮我按信用证 46A 做受益人证明", send: true },
 ];
 
 export function DocChat({
@@ -225,6 +253,10 @@ export function DocChat({
   enabled,
   voiceAvailability = "off",
   voiceStorageKey = "crm-ai:doc",
+  fill,
+  onFillAction,
+  officePdfEnabled,
+  prefill,
   onPatch,
   onRestore,
   onType,
@@ -237,6 +269,10 @@ export function DocChat({
   enabled: boolean;
   voiceAvailability?: VoiceAvailability;
   voiceStorageKey?: string;
+  fill?: FillState | null;
+  onFillAction?: (a: FillAction) => void;
+  officePdfEnabled?: boolean;
+  prefill?: { id: number; text: string } | null;
   onPatch: (p: DocPatch) => void;
   onRestore: (d: DocData) => void;
   onType: (t: DocType) => void;
@@ -254,10 +290,19 @@ export function DocChat({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const stick = useRef(true);
-  const latest = useRef({ type, data, messages });
+  const latest = useRef({ type, data, messages, fill });
   useLayoutEffect(() => {
-    latest.current = { type, data, messages };
+    latest.current = { type, data, messages, fill };
   });
+
+  const [prevPrefillId, setPrevPrefillId] = useState<number | null>(null);
+  if (prefill && prefill.id !== prevPrefillId) {
+    setPrevPrefillId(prefill.id);
+    setInput((cur) => (cur.trim() ? `${cur.trim()}\n${prefill.text}` : prefill.text));
+  }
+  useEffect(() => {
+    if (prefill) inputRef.current?.focus();
+  }, [prefill]);
 
   const showVoice = enabled && voiceAvailability !== "off";
   const voiceReady = enabled && voiceAvailability === "ready";
@@ -288,11 +333,24 @@ export function DocChat({
       return last?.role === "assistant" ? [...ms.slice(0, -1), f(last)] : ms;
     });
 
+  function toggleRole(idx: number) {
+    setAttachments((list) =>
+      list.map((item, j) => {
+        if (!item.fileKey) return item;
+        if (j === idx) return { ...item, role: item.role === "template" ? "data" : "template" };
+        // 点亮某个文件为模板时，把其它模板降为数据，保证一次只填一份模板
+        if (list[idx]?.role !== "template" && item.role === "template") return { ...item, role: "data" };
+        return item;
+      }),
+    );
+  }
+
   async function onAttachFiles(files: FileList | File[]) {
     const picked = Array.from(files).slice(0, Math.max(0, 4 - attachments.length));
     if (!picked.length) return;
     setExtracting(true);
     try {
+      const added: DocAttachment[] = [];
       for (const f of picked) {
         const fd = new FormData();
         fd.set("file", f);
@@ -302,17 +360,31 @@ export function DocChat({
           toast.error(`${f.name}：${json.error || "解析失败"}`);
           continue;
         }
-        setAttachments((list) => [
-          ...list,
-          {
-            name: json.name,
-            mime: json.mime,
-            ...(json.text ? { text: json.text } : {}),
-            ...(json.imageDataUrl ? { imageDataUrl: json.imageDataUrl } : {}),
-            ...(json.imageDataUrls?.length ? { imageDataUrls: json.imageDataUrls } : {}),
-          },
-        ]);
+        added.push({
+          name: json.name,
+          mime: json.mime,
+          ...(json.text ? { text: json.text } : {}),
+          ...(json.imageDataUrl ? { imageDataUrl: json.imageDataUrl } : {}),
+          ...(json.imageDataUrls?.length ? { imageDataUrls: json.imageDataUrls } : {}),
+          ...(json.fileKey ? { fileKey: json.fileKey } : {}),
+          ...(json.fileFormat ? { fileFormat: json.fileFormat } : {}),
+          ...(json.role ? { role: json.role } : {}),
+        });
       }
+      if (!added.length) return;
+      setAttachments((prev) => {
+        const next = [...prev, ...added];
+        // 多个 Office 文件里最多保留一个「模板」：优先已有模板 > 文件名像模板 > 第一个被判为模板的
+        const tplIndices = next.map((a, i) => (a.role === "template" && a.fileKey ? i : -1)).filter((i) => i >= 0);
+        if (tplIndices.length > 1) {
+          const keep =
+            tplIndices.find((i) => i < prev.length) ??
+            tplIndices.find((i) => TEMPLATE_NAME_RE.test(next[i].name)) ??
+            tplIndices[0];
+          return next.map((a, i) => (a.role === "template" && i !== keep ? { ...a, role: "data" } : a));
+        }
+        return next;
+      });
     } finally {
       setExtracting(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -326,17 +398,91 @@ export function DocChat({
     const history = historyOf(latest.current.messages);
     const snapshotBefore = structuredClone(opts?.data ?? latest.current.data);
     const started = Date.now();
-    const displayText = [message, ...curAtts.map((a) => `📎 ${a.name}`)].filter(Boolean).join("\n");
+    const tplAtt = !opts ? curAtts.find((a) => a.role === "template" && a.fileKey && a.fileFormat) : undefined;
+    const curFill = latest.current.fill;
+    const useFill = !!onFillAction && (!!tplAtt || (!opts && !!curFill));
+    const displayText = [
+      message,
+      ...curAtts.map((a) => `${a.role === "template" && a.fileKey ? "📋 [模板]" : "📎"} ${a.name}`),
+    ]
+      .filter(Boolean)
+      .join("\n");
     stick.current = true;
     setInput("");
     if (!opts) setAttachments([]);
     setBusy(true);
-    setStatus("正在思考");
+    setStatus(useFill ? "正在读取模板" : "正在思考");
     setSince(started);
     setMessages((ms) => [...ms, { role: "user", text: displayText }, { role: "assistant", text: "", steps: [], changed: [] }]);
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
+      if (useFill) {
+        const template: FillTemplateRef = tplAtt
+          ? { key: tplAtt.fileKey!, name: tplAtt.name, format: tplAtt.fileFormat! }
+          : curFill!.template;
+        const dataAtts = curAtts.filter((a) => a !== tplAtt);
+        const continueFrom = !tplAtt && !!curFill;
+        const prior: FillPrior | undefined = continueFrom
+          ? { writes: curFill!.writes, table: curFill!.table, items: curFill!.items }
+          : undefined;
+        const sendAtts = dataAtts.length ? dataAtts : continueFrom ? curFill!.data : [];
+        onFillAction({ type: "start", template, data: dataAtts, continueFrom });
+        const res = await fetch("/api/ai/doc/fill", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            template,
+            message: message || (continueFrom ? "请按最新要求更新模板。" : "请把数据文件里的信息直接填进模板，缺的项先留空并在最后列出来。"),
+            attachments: sendAtts,
+            ...(prior ? { prior } : {}),
+            docData: latest.current.data,
+            docType: latest.current.type,
+            history,
+          }),
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) throw new Error((await res.text().catch(() => "")) || `请求失败（${res.status}）`);
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        const handleFill = (e: FillEvent) => {
+          onFillAction({ type: "event", e });
+          switch (e.t) {
+            case "status":
+              setStatus(e.text);
+              update((m) => ({ ...m, steps: [...(m.steps ?? []), e.text] }));
+              break;
+            case "text":
+              setStatus("正在汇总");
+              update((m) => ({ ...m, text: m.text + e.text }));
+              break;
+            case "file":
+              update((m) => ({ ...m, fillFile: { key: e.key, name: e.name, format: e.format } }));
+              break;
+            case "error":
+              update((m) => ({ ...m, error: e.message }));
+              break;
+          }
+        };
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i: number;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            try {
+              handleFill(JSON.parse(line) as FillEvent);
+            } catch {
+              /* 半行或坏行跳过 */
+            }
+          }
+        }
+        return;
+      }
       const res = await fetch("/api/ai/doc", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -402,8 +548,13 @@ export function DocChat({
         }
       }
     } catch (err) {
-      if (!ctrl.signal.aborted) update((m) => ({ ...m, error: (err as Error).message || "网络出错了，请重试" }));
-      else update((m) => ({ ...m, text: m.text || "（已停止）" }));
+      if (!ctrl.signal.aborted) {
+        const msg = (err as Error).message || "网络出错了，请重试";
+        update((m) => ({ ...m, error: msg }));
+        if (useFill) onFillAction?.({ type: "fail", message: msg });
+      } else {
+        update((m) => ({ ...m, text: m.text || "（已停止）" }));
+      }
     } finally {
       abort.current = null;
       setBusy(false);
@@ -480,7 +631,7 @@ export function DocChat({
               <p className="text-[15px] font-medium">我是{AI_NAME}，告诉我要做什么单据</p>
             </div>
             <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-              说订单号、客户名，或点下方回形针直接上传信用证 PDF、Excel 装箱单、Word、截图。我会查 CRM、核对不符点，并按公司 1:1 模板或你上传的原版模板填好。
+              直接上传<b>空白/旧版模板（Excel/Word）+ 数据文件</b>，AI 会把数据原样填进模板并生成可编辑文件；也可以说订单号或贴信用证，缺的项先留空标黄，绝不卡住你。
             </p>
             <div className="mt-4 flex flex-col items-start gap-1.5">
               {SUGGESTIONS.map((s) => (
@@ -512,6 +663,7 @@ export function DocChat({
               since={since}
               canCard={!busy && i === lastCardIdx}
               canUndo={!busy && i === lastUndoIdx}
+              officePdfEnabled={officePdfEnabled}
               onCard={(v) => submitCard(i, v)}
               onUndo={() => undoMessage(i)}
             />
@@ -555,19 +707,42 @@ export function DocChat({
         )}
         {attachments.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5">
-            {attachments.map((a, i) => (
-              <span key={`${a.name}-${i}`} className="inline-flex max-w-full items-center gap-1 rounded-full border border-line2 bg-muted/50 px-2.5 py-0.5 text-[12px]">
-                <Paperclip className="size-3 shrink-0 text-muted-foreground" />
-                <span className="truncate">{a.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setAttachments((list) => list.filter((_, j) => j !== i))}
-                  className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+            {attachments.map((a, i) => {
+              const isTpl = a.role === "template" && !!a.fileKey;
+              return (
+                <span
+                  key={`${a.name}-${i}`}
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[12px]",
+                    isTpl ? "border-brand/40 bg-brand-soft/40" : "border-line2 bg-muted/50",
+                  )}
                 >
-                  <X className="size-3" />
-                </button>
-              </span>
-            ))}
+                  {a.fileKey && a.fileFormat ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleRole(i)}
+                      title={isTpl ? "当前作为「要填的模板」，点此改为数据文件" : "当前作为「数据文件」，点此设为要填的模板"}
+                      className={cn(
+                        "shrink-0 rounded-full px-1.5 py-0 text-[10.5px] font-medium transition-colors",
+                        isTpl ? "bg-brand text-white" : "bg-card text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {isTpl ? "模板" : "数据"}
+                    </button>
+                  ) : (
+                    <Paperclip className="size-3 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="truncate">{a.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((list) => list.filter((_, j) => j !== i))}
+                    className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
         <div className="flex items-end gap-1.5 rounded-2xl border border-line2 bg-card px-2.5 py-1.5 shadow-e1 focus-within:border-foreground/25">
@@ -627,9 +802,11 @@ export function DocChat({
                   : voice.status === "finishing"
                     ? "正在收尾识别…"
                     : "正在听你说话…"
-                : type
-                  ? `跟${AI_NAME}说要改什么，或上传/粘贴 L/C、装箱单、截图…`
-                  : "要做什么单据？可上传/粘贴信用证 PDF、截图或语音口述"
+                : fill
+                  ? `继续修改「${fill.template.name}」，例如补充缺失项、改日期或上传新数据…`
+                  : type
+                    ? `跟${AI_NAME}说要改什么，或上传模板 A + 数据 B 直接填表…`
+                    : "上传模板 + 数据文件直接填表，或说订单号 / 贴信用证…"
             }
             aria-label={`对${AI_NAME}说`}
             className="field-sizing-content max-h-40 min-h-9 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-6 outline-none placeholder:text-muted-foreground max-md:text-base"

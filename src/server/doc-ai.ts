@@ -40,6 +40,12 @@ export type DocAttachment = {
   imageDataUrl?: string;
   /** 扫描件 PDF 渲染出的多页图片 data URL（最多 6 页） */
   imageDataUrls?: string[];
+  /** Excel / Word 原文件在存储里的 key（直填模式用作模板 A） */
+  fileKey?: string;
+  /** 原文件可直填的格式（.xls/.doc 已在服务器转成 xlsx/docx） */
+  fileFormat?: "xlsx" | "docx";
+  /** 这份文件是「要填的模板」还是「数据来源」（上传时自动判断，用户可切换） */
+  role?: "template" | "data";
 };
 
 export type DocTurnInput = {
@@ -100,7 +106,7 @@ const TOOLS: ToolSpec[] = [
     function: {
       name: "ask_user",
       description:
-        "缺少必需信息、又查不到时，给用户发一张填写卡片（一次问全，最多 8 项）。调用后这一轮结束，等用户填完再继续。能给选项的一定给 options 让用户点选。",
+        "【极少使用】只有两种情况才能调用：① 用户明确要求「给我一个表单/卡片来填」；② 完全判断不出要做哪种单据。其余任何「缺信息」都不许调用，而是先把已有资料填进单据，缺的留空，在回复末尾用一句话列出。调用后这一轮结束。",
       parameters: {
         type: "object",
         properties: {
@@ -195,7 +201,10 @@ const RULES = `
    - **items[i].desc / items[i].spec 只写产品规格**（如品牌、型号、插头/电压规格），不要把 BATCH NO. / MANF.DATE / COUNTRY OF ORIGIN 塞进明细行描述里（它们有专门的 batchNo / manfDate / expDate / origin 字段）。
    - **日期严格分离**：date = 发票/PI/合同日期；onBoardDate = 装船日期；**blIssueDate = 提单签发日（必须 ≥ onBoardDate，默认等于 onBoardDate，绝不能填早于装船日的发票日！）**；coDeclDate = 产地证第 11 栏声明日（默认等于 onBoardDate 或今天）。
    - **提单另通知方用 alsoNotifyParty**，绝不要把发票运费说明写进 remark 导致串进提单。
-6. 缺必填信息时：先想能不能从 CRM 查到；查不到再用 **ask_user** 一次问全（同一类缺项放一张卡片，能给选项就给选项）。不要在文字里罗列问题让用户打字。
+6. **先出单、后补缺，绝不卡住用户（极重要！）**：
+   - 用户的诉求是「用现有资料直接生成单据」。拿到资料就**立刻用 update_document 把能填的全部填上**，哪怕必填项不全也要先生成，**绝不因为缺字段而停下来追问**。
+   - 缺的字段：先想能不能从 CRM 查到（find_orders / load_order 等）；还是查不到就**留空**（预览里会自动标黄），在回复末尾用一句话列出「还缺：A、B、C，直接打字告诉我即可补上」。
+   - **禁止调用 ask_user 收集缺失字段，禁止让用户逐项点选。** 能合理默认的直接默认并点明。
 7. 用户贴来或上传 L/C（MT700）时，一次性提取全部可用字段填入（包括 consignee、notifyParty、drawee、draftTenor、coverNote、recipients 等，方便用户后续直接转出整套单据），并在回复中：
    - 逐条核对 **46A 全部单据要求与必填项**（特别检查 EXP.DATE、BATCH NO.、MANF.DATE、TIN/BIN、寄单邮箱、保险公司地址等，如果用户没提供某项如 EXP.DATE，**必须明确提醒缺失并建议补填**）；
    - 列出整套要做的单据清单及份数，提醒用户点顶部类型下拉即可「基于当前资料生成同套新单据（不覆盖当前这张）」。
@@ -259,7 +268,10 @@ ${compactData(data)}`;
 
 // ── 执行 ──
 
-type Ctx = { user: CurrentUser; type: DocType | null; data: DocData; emit: (e: DocEvent) => void; card: DocCard | null };
+type Ctx = { user: CurrentUser; type: DocType | null; data: DocData; emit: (e: DocEvent) => void; card: DocCard | null; message: string };
+
+/** 用户是否主动要求「给我一张卡片 / 表单 / 让我选」；否则 ask_user 一律不弹卡片（客户反馈：一直让我们选这选那很不智能） */
+const WANTS_FORM = /卡片|表单|让我(来)?(选|填)|给我.{0,4}(选项|选择)|问我|逐项/;
 
 const parseArgs = (call: ToolCall) => {
   try {
@@ -303,6 +315,14 @@ async function runTool(ctx: Ctx, call: ToolCall): Promise<unknown> {
       return { ok: true, type: ctx.type, unknownFields: unknown.length ? unknown : undefined, stillMissing: missing, totals: totals(ctx.data) };
     }
     case "ask_user": {
+      // 先出单、后补缺：除非用户主动要卡片，或连单据类型都定不下来，否则拒绝弹卡片并让模型继续生成
+      if (ctx.type && !WANTS_FORM.test(ctx.message)) {
+        return {
+          ok: false,
+          error:
+            "不要用卡片追问。请立即用 update_document 把现有资料能填的全部填上（缺的留空），然后在回复末尾用一句话列出还缺哪些，告诉用户直接打字补充即可。",
+        };
+      }
       const fields = (Array.isArray(a.fields) ? a.fields : [])
         .slice(0, 10)
         .map((raw): CardField | null => {
@@ -372,7 +392,7 @@ function buildUserContent(message: string, attachments?: DocAttachment[]): strin
 }
 
 export async function runDocTurn(user: CurrentUser, input: DocTurnInput, emit: (e: DocEvent) => void, signal?: AbortSignal) {
-  const ctx: Ctx = { user, type: input.type, data: input.data, emit, card: null };
+  const ctx: Ctx = { user, type: input.type, data: input.data, emit, card: null, message: input.message };
   const messages: ChatMessage[] = [
     ...input.history.slice(-16).map((m) => ({ role: m.role, content: m.text }) as ChatMessage),
     { role: "user", content: buildUserContent(input.message, input.attachments) },

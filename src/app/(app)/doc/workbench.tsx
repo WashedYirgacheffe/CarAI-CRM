@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Archive,
@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { VoiceAvailability } from "@/components/ai/ai-dock";
 import { TradeDocView } from "@/components/trade-docs/doc-render";
+import { SwarmFill } from "@/components/trade-docs/swarm-fill";
 import {
   DOC_TYPES,
   FIELDS,
@@ -58,6 +59,7 @@ import { cn } from "@/lib/utils";
 import { deleteTradeDocAction, loadTradeDocAction, saveTradeDocAction, searchTradeDocsAction } from "./actions";
 import { AI_NAME, DocChat, type ChatMsg } from "./doc-chat";
 import { DocForm } from "./doc-form";
+import { fillReducer } from "./fill-state";
 import { TemplateDialog } from "./template-dialog";
 
 type Mode = "form" | "ai";
@@ -158,6 +160,8 @@ export function Workbench({
   const [session, setSession] = useState(0);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState<null | "native" | "pdf" | "archive">(null);
+  const [fill, dispatchFill] = useReducer(fillReducer, null);
+  const [chatPrefill, setChatPrefill] = useState<{ id: number; text: string } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [turnTick, setTurnTick] = useState(0);
   const [missOpen, setMissOpen] = useState(false);
@@ -318,6 +322,7 @@ export function Workbench({
     setDirty(false);
     setSession((n) => n + 1);
     setFocusKey(null);
+    dispatchFill({ type: "close" });
     window.history.replaceState(null, "", next.id ? `/doc?id=${next.id}` : "/doc");
   };
 
@@ -599,6 +604,10 @@ export function Workbench({
             enabled={aiEnabled}
             voiceAvailability={voiceAvailability}
             voiceStorageKey={voiceStorageKey}
+            fill={fill}
+            onFillAction={dispatchFill}
+            officePdfEnabled={officePdfEnabled}
+            prefill={chatPrefill}
             onPatch={onPatch}
             onRestore={onRestore}
             onType={(next) => {
@@ -610,9 +619,23 @@ export function Workbench({
         </div>
       </aside>
 
-      {/* 右：A4 预览 & 企业原版模板导出 */}
+      {/* 右：模板直填蜂群预览 或 A4 预览 & 企业原版模板导出 */}
       <section className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-muted/40", view === "edit" && "max-lg:hidden")}>
-        <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-line bg-card px-3">
+        {fill ? (
+          <SwarmFill
+            state={fill}
+            officePdfEnabled={officePdfEnabled}
+            customerId={customerId}
+            onClose={() => dispatchFill({ type: "close" })}
+            onPickMissing={(m) => {
+              setMode("ai");
+              setView("edit");
+              setChatPrefill({ id: Date.now(), text: `补充「${m.label}」：` });
+            }}
+          />
+        ) : (
+          <>
+            <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-line bg-card px-3">
           <p className="min-w-0 truncate text-[14px] font-medium">{type ? docTitle(type, data) : "单据预览"}</p>
           {saveText && <span className="hidden shrink-0 text-xs text-muted-foreground xl:inline">{saveText}</span>}
           <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -808,11 +831,13 @@ export function Workbench({
               <FileText className="size-8 text-muted-foreground/50" />
               <p className="mt-3 text-[14px] font-medium">还没选单据</p>
               <p className="mt-1 max-w-xs text-[13px] text-muted-foreground">
-                {aiEnabled ? `在左边跟${AI_NAME}说要做什么（或直接上传信用证 PDF / 装箱单），也可以切到「填表」选一种单据。` : "在左边选一种单据开始填。"}
+                {aiEnabled ? `在左边上传空白模板 + 数据文件直接让 AI 填好，也可以说订单号或切到「填表」选一种单据。` : "在左边选一种单据开始填。"}
               </p>
             </div>
           )}
         </div>
+          </>
+        )}
       </section>
 
       <TemplateDialog

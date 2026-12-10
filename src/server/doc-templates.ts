@@ -55,7 +55,7 @@ const SOFFICE = process.env.SOFFICE_PATH || "soffice";
 
 // ── XML / 坐标工具 ──
 
-function xmlEscape(s: string) {
+export function xmlEscape(s: string) {
   return s
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
     .replace(/&/g, "&amp;")
@@ -64,7 +64,7 @@ function xmlEscape(s: string) {
     .replace(/"/g, "&quot;");
 }
 
-function xmlUnescape(s: string) {
+export function xmlUnescape(s: string) {
   return s
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -75,12 +75,12 @@ function xmlUnescape(s: string) {
     .replace(/&amp;/g, "&");
 }
 
-function parseCellRef(ref: string): { col: string; row: number } | null {
+export function parseCellRef(ref: string): { col: string; row: number } | null {
   const m = /^([A-Z]+)(\d+)$/.exec(ref.toUpperCase().trim());
   return m ? { col: m[1], row: Number(m[2]) } : null;
 }
 
-function colToIndex(col: string): number {
+export function colToIndex(col: string): number {
   let n = 0;
   for (const ch of col.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
   return n;
@@ -126,7 +126,7 @@ export async function convertLegacyOffice(buf: Buffer, ext: "xls" | "doc"): Prom
 type ExtractedCell = { ref: string; row: number; col: string; text: string; isFormula: boolean; formula?: string };
 type ExtractedSheet = { name: string; target: string; hasImages: boolean; cells: ExtractedCell[] };
 
-function parseSharedStrings(xml: string): string[] {
+export function parseSharedStrings(xml: string): string[] {
   const out: string[] = [];
   const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
   let m: RegExpExecArray | null;
@@ -140,7 +140,7 @@ function parseSharedStrings(xml: string): string[] {
   return out;
 }
 
-function parseWorkbookSheets(wbXml: string, relsXml: string): { name: string; target: string }[] {
+export function parseWorkbookSheets(wbXml: string, relsXml: string): { name: string; target: string }[] {
   const relMap = new Map<string, string>();
   const relRe = /<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"[^>]*\/?>/g;
   let rm: RegExpExecArray | null;
@@ -165,7 +165,7 @@ function parseWorkbookSheets(wbXml: string, relsXml: string): { name: string; ta
   return sheets;
 }
 
-function excelSerialToIso(serial: number): string | null {
+export function excelSerialToIso(serial: number): string | null {
   if (!Number.isFinite(serial) || serial < 36526 || serial > 60000) return null; // 2000 ~ 2064
   const d = new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 86_400_000);
   return d.toISOString().slice(0, 10);
@@ -235,7 +235,7 @@ export async function inspectXlsxStructure(buf: Buffer): Promise<ExtractedSheet[
 type XmlNodeRange = { start: number; end: number; content: string };
 
 /** 在 Word XML 中查找平衡标签（避免嵌套表格导致正则误匹配） */
-function findBalancedTags(xml: string, tag: string): XmlNodeRange[] {
+export function findBalancedTags(xml: string, tag: string): XmlNodeRange[] {
   const out: XmlNodeRange[] = [];
   const openRe = new RegExp(`<${tag}(?:\\s[^>]*)?>`, "g");
   const closeStr = `</${tag}>`;
@@ -274,7 +274,7 @@ function findBalancedTags(xml: string, tag: string): XmlNodeRange[] {
   return out;
 }
 
-function paragraphText(pXml: string): string {
+export function paragraphText(pXml: string): string {
   let out = "";
   const tokenRe = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/?>|<w:tab\b[^>]*\/?>/g;
   let m: RegExpExecArray | null;
@@ -658,7 +658,7 @@ function resolveItemValue(it: DocItem, idx: number, itemField: ItemCol | "lineNo
 
 // ── 5. 外科手术式 .xlsx 原样填充引擎（100% 保留字体、边框、列宽、行高、公式、红章签名图！） ──
 
-function shiftFormulaRefs(formula: string, fromRow: number, delta: number): string {
+export function shiftFormulaRefs(formula: string, fromRow: number, delta: number): string {
   if (!delta) return formula;
   return formula.replace(/(\$?[A-Z]+)(\$?)(\d+)/g, (full, col: string, abs: string, rowStr: string) => {
     const r = Number(rowStr);
@@ -675,14 +675,14 @@ function remapRowFormula(formula: string, oldRow: number, newRow: number): strin
   });
 }
 
-function shiftRangeRef(range: string, fromRow: number, delta: number): string {
+export function shiftRangeRef(range: string, fromRow: number, delta: number): string {
   return range.replace(/([A-Z]+)(\d+)/g, (_, col: string, r: string) => {
     const n = Number(r);
     return `${col}${n >= fromRow ? n + delta : n}`;
   });
 }
 
-function buildCellXml(ref: string, styleAttr: string, value: string, valueType: "string" | "number"): string {
+export function buildCellXml(ref: string, styleAttr: string, value: string, valueType: "string" | "number"): string {
   if (value === "") return `<c r="${ref}"${styleAttr}/>`;
   if (valueType === "number") {
     const n = parseNum(value);
@@ -692,10 +692,10 @@ function buildCellXml(ref: string, styleAttr: string, value: string, valueType: 
 }
 
 /** 替换或插入某行 XML 中的指定单元格（保留原 s="..." 样式索引） */
-function setCellInRowXml(rowXml: string, ref: string, value: string, valueType: "string" | "number"): string {
+export function setCellInRowXml(rowXml: string, ref: string, value: string, valueType: "string" | "number"): string {
   const targetCol = colToIndex(parseCellRef(ref)!.col);
   // 匹配完整 <c r="REF"...>...</c> 或自闭合 <c r="REF".../>
-  const existingRe = new RegExp(`<c\\b([^>]*\\br="${ref}"[^>]*)(?:/>|>([\\s\\S]*?)</c>)`);
+  const existingRe = new RegExp(`<c\\b([^>]*?\\br="${ref}"[^>]*?)(?:/>|>([\\s\\S]*?)</c>)`);
   const existing = existingRe.exec(rowXml);
   if (existing) {
     const attrs = existing[1];
@@ -716,7 +716,7 @@ function setCellInRowXml(rowXml: string, ref: string, value: string, valueType: 
   return rowXml.replace(/<\/row>$/, `${newCell}</row>`);
 }
 
-function shiftRowXml(rowXml: string, oldRow: number, newRow: number, shiftThreshold?: number, delta?: number): string {
+export function shiftRowXml(rowXml: string, oldRow: number, newRow: number, shiftThreshold?: number, delta?: number): string {
   let out = rowXml.replace(/^(<row\b[^>]*\br=")\d+(")/, `$1${newRow}$2`);
   out = out.replace(/(<c\b[^>]*\br="[A-Z]+)\d+(")/g, `$1${newRow}$2`);
   // 更新公式里的行引用并清掉缓存 <v> 让 Excel 重算
@@ -728,7 +728,7 @@ function shiftRowXml(rowXml: string, oldRow: number, newRow: number, shiftThresh
 }
 
 /** 若动态插入明细行，平移该工作表关联 drawing 中位于插入点下方的图片（如红章与手签） */
-async function shiftSheetDrawings(
+export async function shiftSheetDrawings(
   zip: JSZip,
   sheetTarget: string,
   fromRow1Based: number,
@@ -962,7 +962,7 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
 
 // ── 6. 外科手术式 .docx 原样填充引擎（100% 保留 Word 排版、字体、线框、页眉页脚与图片！） ──
 
-function replaceParagraphTextPreservingStyle(pXml: string, newText: string): string {
+export function replaceParagraphTextPreservingStyle(pXml: string, newText: string): string {
   const pPr = /<w:pPr\b[\s\S]*?<\/w:pPr>/.exec(pXml)?.[0] ?? "";
   // 提取第一段文字的 <w:rPr> 保留字体/字号/颜色/加粗
   const firstRPr = /<w:r\b[^>]*>[\s\S]*?(<w:rPr\b[\s\S]*?<\/w:rPr>)/.exec(pXml)?.[1] ?? "";
