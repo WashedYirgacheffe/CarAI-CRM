@@ -34,8 +34,20 @@ export type FillCell = {
 
 export type FillMerge = { r1: number; c1: number; r2: number; c2: number };
 
-/** 工作表里的图片（Logo / 红章 / 签名），按格子锚定 */
-export type FillImage = { r1: number; c1: number; r2: number; c2: number; src?: string };
+/** 工作表里的图片（Logo / 红章 / 签名），按格子锚定，并保留 EMU 像素偏移与精准尺寸 */
+export type FillImage = {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+  dx1?: number;
+  dy1?: number;
+  dx2?: number;
+  dy2?: number;
+  wPx?: number;
+  hPx?: number;
+  src?: string;
+};
 
 export type FillSheetModel = {
   kind: "xlsx";
@@ -50,9 +62,11 @@ export type FillSheetModel = {
   images: FillImage[];
 };
 
+export type FillDocxImage = { src: string; w?: number; h?: number };
+
 export type FillDocxBlock =
-  | { t: "p"; id: string; text: string; b?: boolean; a?: "l" | "c" | "r"; size?: number }
-  | { t: "table"; id: number; rows: { id: string; text: string; span?: number; b?: boolean }[][] };
+  | { t: "p"; id: string; text: string; b?: boolean; a?: "l" | "c" | "r"; size?: number; images?: FillDocxImage[] }
+  | { t: "table"; id: number; rows: { id: string; text: string; span?: number; b?: boolean; images?: FillDocxImage[] }[][] };
 
 export type FillDocxModel = { kind: "docx"; blocks: FillDocxBlock[] };
 

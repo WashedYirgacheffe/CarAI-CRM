@@ -1626,7 +1626,7 @@ function AssistantView({
           </div>
         )}
         {turn.visuals?.map((v, vi) => (
-          <VisualView key={vi} v={v} onNavigate={onNavigate} />
+          <VisualView key={vi} v={v} onNavigate={onNavigate} animate={!turn.done} />
         ))}
         {turn.choice && (
           <div>

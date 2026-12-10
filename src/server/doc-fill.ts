@@ -47,8 +47,23 @@ import {
 
 const MAX_ROWS = 220;
 const MAX_COLS = 40;
-const MAX_IMAGE_BYTES = 450_000;
-const MAX_IMAGES_TOTAL = 2_000_000;
+const MAX_IMAGE_BYTES = 2_500_000;
+const MAX_IMAGES_TOTAL = 8_000_000;
+const EMU_PER_PX = 9525;
+
+function resolveZipTarget(baseDir: string, target: string) {
+  return target.startsWith("/") ? target.replace(/^\/+/, "") : path.posix.normalize(path.posix.join(baseDir, target));
+}
+
+function mediaMime(mediaPath: string) {
+  const ext = path.posix.extname(mediaPath).slice(1).toLowerCase();
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "gif") return "image/gif";
+  if (ext === "webp") return "image/webp";
+  if (ext === "svg") return "image/svg+xml";
+  if (ext === "bmp") return "image/bmp";
+  return "image/png";
+}
 
 // ─────────────────────────────── 通用 XML 工具 ───────────────────────────────
 
@@ -127,42 +142,76 @@ async function sheetImages(zip: JSZip, sheetTarget: string): Promise<FillImage[]
   if (!relsXml) return [];
   const out: FillImage[] = [];
   let budget = MAX_IMAGES_TOTAL;
-  for (const m of relsXml.matchAll(/Target="([^"]*drawing[^"]*\.xml)"/g)) {
-    const drawPath = path.posix.normalize(path.posix.join(dir, m[1]));
+  for (const m of relsXml.matchAll(/Target="([^"]*drawing[^"]*\.xml)"/gi)) {
+    const drawPath = resolveZipTarget(dir, m[1]);
     const drawXml = await zip.file(drawPath)?.async("string");
     if (!drawXml) continue;
-    const dRels = await zip.file(`${path.posix.dirname(drawPath)}/_rels/${path.posix.basename(drawPath)}.rels`)?.async("string");
+    const drawDir = path.posix.dirname(drawPath);
+    const dRels = await zip.file(`${drawDir}/_rels/${path.posix.basename(drawPath)}.rels`)?.async("string");
     const relTarget = new Map<string, string>();
     for (const r of dRels?.matchAll(/<Relationship\b[^>]*>/g) ?? []) {
       const id = attr(r[0], "Id");
       const tg = attr(r[0], "Target");
-      if (id && tg) relTarget.set(id, path.posix.normalize(path.posix.join(path.posix.dirname(drawPath), tg)));
+      if (id && tg) relTarget.set(id, resolveZipTarget(drawDir, tg));
     }
-    for (const a of drawXml.match(/<xdr:(?:twoCellAnchor|oneCellAnchor)\b[\s\S]*?<\/xdr:(?:twoCellAnchor|oneCellAnchor)>/g) ?? []) {
+    const anchorRe = /<(?:xdr:)?(twoCellAnchor|oneCellAnchor|absoluteAnchor)\b[\s\S]*?<\/(?:xdr:)?(?:twoCellAnchor|oneCellAnchor|absoluteAnchor)>/g;
+    for (const mAnchor of drawXml.matchAll(anchorRe)) {
+      const kind = mAnchor[1];
+      const a = mAnchor[0];
+      const embed = /r:(?:embed|link)="([^"]+)"/.exec(a)?.[1];
+      const media = embed ? relTarget.get(embed) : undefined;
+      if (!media) continue; // 跳过复选框/纯文本框等非图片形状
+
+      let src: string | undefined;
+      const bin = await zip.file(media)?.async("nodebuffer");
+      if (bin && bin.length <= MAX_IMAGE_BYTES && bin.length <= budget) {
+        const ext = path.posix.extname(media).slice(1).toLowerCase();
+        if (ext !== "emf" && ext !== "wmf") {
+          budget -= bin.length;
+          src = `data:${mediaMime(media)};base64,${bin.toString("base64")}`;
+        }
+      }
+      if (!src) continue;
+
+      const extTag = /<(?:xdr:)?ext\b[^>]*>/.exec(a)?.[0] ?? /<a:ext\b[^>]*>/.exec(a)?.[0] ?? "";
+      const cx = Number(attr(extTag, "cx") ?? 0);
+      const cy = Number(attr(extTag, "cy") ?? 0);
+      const wPx = cx > 0 ? Math.max(16, Math.round(cx / EMU_PER_PX)) : undefined;
+      const hPx = cy > 0 ? Math.max(16, Math.round(cy / EMU_PER_PX)) : undefined;
+
+      if (kind === "absoluteAnchor") {
+        const posTag = /<(?:xdr:)?pos\b[^>]*>/.exec(a)?.[0] ?? "";
+        const px = Math.round(Number(attr(posTag, "x") ?? 0) / EMU_PER_PX);
+        const py = Math.round(Number(attr(posTag, "y") ?? 0) / EMU_PER_PX);
+        out.push({ r1: 1, c1: 1, r2: 1, c2: 1, dx1: px, dy1: py, wPx, hPx, src });
+        continue;
+      }
+
       const pos = (tag: string) => {
-        const block = new RegExp(`<xdr:${tag}>([\\s\\S]*?)</xdr:${tag}>`).exec(a)?.[1];
+        const block = new RegExp(`<(?:xdr:)?${tag}>([\\s\\S]*?)</(?:xdr:)?${tag}>`).exec(a)?.[1];
         if (!block) return null;
         return {
-          c: Number(/<xdr:col>(\d+)<\/xdr:col>/.exec(block)?.[1] ?? 0) + 1,
-          r: Number(/<xdr:row>(\d+)<\/xdr:row>/.exec(block)?.[1] ?? 0) + 1,
+          c: Number(/<(?:xdr:)?col>(-?\d+)<\/(?:xdr:)?col>/.exec(block)?.[1] ?? 0) + 1,
+          r: Number(/<(?:xdr:)?row>(-?\d+)<\/(?:xdr:)?row>/.exec(block)?.[1] ?? 0) + 1,
+          dx: Math.round(Number(/<(?:xdr:)?colOff>(-?\d+)<\/(?:xdr:)?colOff>/.exec(block)?.[1] ?? 0) / EMU_PER_PX),
+          dy: Math.round(Number(/<(?:xdr:)?rowOff>(-?\d+)<\/(?:xdr:)?rowOff>/.exec(block)?.[1] ?? 0) / EMU_PER_PX),
         };
       };
       const from = pos("from");
       if (!from) continue;
-      const to = pos("to") ?? { c: from.c + 1, r: from.r + 3 };
-      const embed = /r:embed="([^"]+)"/.exec(a)?.[1];
-      let src: string | undefined;
-      const media = embed ? relTarget.get(embed) : undefined;
-      if (media) {
-        const bin = await zip.file(media)?.async("nodebuffer");
-        if (bin && bin.length <= MAX_IMAGE_BYTES && bin.length <= budget) {
-          budget -= bin.length;
-          const ext = path.posix.extname(media).slice(1).toLowerCase();
-          const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "gif" ? "image/gif" : "image/png";
-          src = `data:${mime};base64,${bin.toString("base64")}`;
-        }
-      }
-      out.push({ r1: from.r, c1: from.c, r2: Math.max(from.r, to.r), c2: Math.max(from.c, to.c), src });
+      const to = pos("to");
+      out.push({
+        r1: Math.max(1, from.r),
+        c1: Math.max(1, from.c),
+        r2: to ? Math.max(from.r, to.r) : from.r,
+        c2: to ? Math.max(from.c, to.c) : from.c,
+        dx1: from.dx,
+        dy1: from.dy,
+        ...(to ? { dx2: to.dx, dy2: to.dy } : {}),
+        ...(wPx ? { wPx } : {}),
+        ...(hPx ? { hPx } : {}),
+        src,
+      });
     }
   }
   return out;
@@ -332,10 +381,53 @@ function paraLook(pXml: string) {
   };
 }
 
+async function docxRelMediaMap(zip: JSZip, relsPath: string, baseDir: string) {
+  const relsXml = await zip.file(relsPath)?.async("string");
+  const out = new Map<string, string>();
+  if (!relsXml) return out;
+  let budget = MAX_IMAGES_TOTAL;
+  for (const r of relsXml.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = attr(r[0], "Id");
+    const tg = attr(r[0], "Target");
+    const type = attr(r[0], "Type") ?? "";
+    if (!id || !tg || !type.includes("image")) continue;
+    const mediaPath = resolveZipTarget(baseDir, tg);
+    const ext = path.posix.extname(mediaPath).slice(1).toLowerCase();
+    if (ext === "emf" || ext === "wmf") continue;
+    const bin = await zip.file(mediaPath)?.async("nodebuffer");
+    if (bin && bin.length <= MAX_IMAGE_BYTES && bin.length <= budget) {
+      budget -= bin.length;
+      out.set(id, `data:${mediaMime(mediaPath)};base64,${bin.toString("base64")}`);
+    }
+  }
+  return out;
+}
+
+function extractXmlImages(xml: string, mediaMap: Map<string, string>): { src: string; w?: number; h?: number }[] {
+  const out: { src: string; w?: number; h?: number }[] = [];
+  const seen = new Set<string>();
+  for (const d of xml.match(/<w:drawing\b[\s\S]*?<\/w:drawing>|<w:pict\b[\s\S]*?<\/w:pict>/g) ?? []) {
+    const rid = /r:(?:embed|id)="([^"]+)"/.exec(d)?.[1];
+    const src = rid ? mediaMap.get(rid) : undefined;
+    if (!src || seen.has(`${rid}:${d.length}`)) continue;
+    seen.add(`${rid}:${d.length}`);
+    const extTag = /<wp:extent\b[^>]*>/.exec(d)?.[0] ?? /<a:ext\b[^>]*>/.exec(d)?.[0] ?? "";
+    const cx = Number(attr(extTag, "cx") ?? 0);
+    const cy = Number(attr(extTag, "cy") ?? 0);
+    out.push({
+      src,
+      ...(cx > 0 ? { w: Math.min(680, Math.max(20, Math.round(cx / EMU_PER_PX))) } : {}),
+      ...(cy > 0 ? { h: Math.min(480, Math.max(20, Math.round(cy / EMU_PER_PX))) } : {}),
+    });
+  }
+  return out;
+}
+
 export async function buildDocxModel(buf: Buffer): Promise<FillDocxModel> {
   const zip = await JSZip.loadAsync(buf);
   const docXml = await zip.file("word/document.xml")?.async("string");
   if (!docXml) throw new Error("模板不是有效的 Word 文件");
+  const mediaMap = await docxRelMediaMap(zip, "word/_rels/document.xml.rels", "word");
   const body = /<w:body\b[^>]*>([\s\S]*)<\/w:body>/.exec(docXml)?.[1] ?? "";
   const tables = findBalancedTags(body, "w:tbl");
   const inTable = (i: number) => tables.some((t) => i >= t.start && i < t.end);
@@ -344,7 +436,11 @@ export async function buildDocxModel(buf: Buffer): Promise<FillDocxModel> {
   const blocks: { at: number; block: FillDocxBlock }[] = [];
   topP.forEach((p, i) => {
     const look = paraLook(p.content);
-    blocks.push({ at: p.start, block: { t: "p", id: `p:${i}`, text: paragraphText(p.content), ...look } });
+    const images = extractXmlImages(p.content, mediaMap);
+    blocks.push({
+      at: p.start,
+      block: { t: "p", id: `p:${i}`, text: paragraphText(p.content), ...look, ...(images.length ? { images } : {}) },
+    });
   });
   tables.forEach((tb, ti) => {
     const rows = findBalancedTags(tb.content, "w:tr").map((tr, ri) =>
@@ -354,7 +450,14 @@ export async function buildDocxModel(buf: Buffer): Promise<FillDocxModel> {
           .map((p) => paragraphText(p.content))
           .join("\n")
           .trim();
-        return { id: `t:${ti}:r:${ri}:c:${ci}`, text, ...(span > 1 ? { span } : {}), ...(paraLook(tc.content).b ? { b: true } : {}) };
+        const images = extractXmlImages(tc.content, mediaMap);
+        return {
+          id: `t:${ti}:r:${ri}:c:${ci}`,
+          text,
+          ...(span > 1 ? { span } : {}),
+          ...(paraLook(tc.content).b ? { b: true } : {}),
+          ...(images.length ? { images } : {}),
+        };
       }),
     );
     blocks.push({ at: tb.start, block: { t: "table", id: ti, rows } });

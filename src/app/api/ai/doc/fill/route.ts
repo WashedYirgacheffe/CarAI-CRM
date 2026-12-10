@@ -202,7 +202,7 @@ export async function POST(request: Request) {
           { role: "user", content: images.length ? [{ type: "text", text: userText }, ...images] : userText },
         ];
 
-        emit({ t: "status", text: sources.length ? "蜂群正在比对数据" : "蜂群正在读模板" });
+        emit({ t: "status", text: sources.length ? "正在比对模板与资料" : "正在分析模板" });
 
         const writes: FillWrite[] = [];
         const items: FillItem[] = [];
@@ -219,7 +219,7 @@ export async function POST(request: Request) {
             if (!line) continue;
             if (!started) {
               started = true;
-              emit({ t: "status", text: "蜂群开始填写" });
+              emit({ t: "status", text: "正在呼叫小弟填写" });
             }
             switch (line.kind) {
               case "write":

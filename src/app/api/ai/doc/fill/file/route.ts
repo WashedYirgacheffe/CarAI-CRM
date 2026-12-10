@@ -2,7 +2,7 @@ import { can, getCurrentUser } from "@/server/auth";
 import { canUseTradeDocs } from "@/server/trade-docs";
 import { saveFile } from "@/server/files";
 import { officeAvailable, officeToPdf } from "@/server/office";
-import { getObject, serveObject } from "@/server/storage";
+import { getObject, putObject, serveObject } from "@/server/storage";
 
 const MIME = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -29,14 +29,20 @@ export async function GET(request: Request) {
   const name = cleanName(url.searchParams.get("name"), `已填写.${format}`);
   if (url.searchParams.get("as") === "pdf") {
     if (!officeAvailable()) return new Response("服务器没有安装 PDF 转换组件", { status: 501 });
-    const pdf = await officeToPdf(await getObject(key!), name);
+    const pdfKey = `${key!}.pdf`;
+    let pdf: Buffer | null = await getObject(pdfKey).catch(() => null);
+    if (!pdf) {
+      pdf = await officeToPdf(await getObject(key!), name);
+      if (pdf) await putObject(pdfKey, pdf, { contentType: "application/pdf", size: pdf.length }).catch(() => {});
+    }
     if (!pdf) return new Response("PDF 转换失败，请下载原文件", { status: 500 });
     const pdfName = name.replace(/\.(xlsx|docx)$/i, "") + ".pdf";
+    const disp = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
     return new Response(new Uint8Array(pdf), {
       headers: {
         "content-type": "application/pdf",
-        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(pdfName)}`,
-        "cache-control": "private, no-store",
+        "content-disposition": `${disp}; filename*=UTF-8''${encodeURIComponent(pdfName)}`,
+        "cache-control": "private, max-age=300",
       },
     });
   }

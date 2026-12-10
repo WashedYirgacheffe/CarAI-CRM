@@ -34,7 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { VoiceAvailability } from "@/components/ai/ai-dock";
-import { TradeDocView } from "@/components/trade-docs/doc-render";
+import { DocSwarmPreview, buildDocSwarmTargets, type DocSwarmBatch } from "@/components/trade-docs/doc-swarm-preview";
 import { SwarmFill } from "@/components/trade-docs/swarm-fill";
 import {
   DOC_TYPES,
@@ -162,6 +162,10 @@ export function Workbench({
   const [exporting, setExporting] = useState<null | "native" | "pdf" | "archive">(null);
   const [fill, dispatchFill] = useReducer(fillReducer, null);
   const [chatPrefill, setChatPrefill] = useState<{ id: number; text: string } | null>(null);
+  const [aiState, setAiState] = useState({ busy: false, status: "" });
+  const [docSwarmBatch, setDocSwarmBatch] = useState<DocSwarmBatch | null>(null);
+  const [tplPreviewUrl, setTplPreviewUrl] = useState<string | null>(null);
+  const [tplPreviewLoading, setTplPreviewLoading] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [turnTick, setTurnTick] = useState(0);
   const [missOpen, setMissOpen] = useState(false);
@@ -290,8 +294,24 @@ export function Workbench({
     if (meta?.customerId) setCustomerId(meta.customerId);
     toast.success(`已带入 ${label}`);
   }, []);
-  const onPatch = useCallback((p: DocPatch) => setData((d) => applyPatch(d, p)), []);
+  const onPatch = useCallback((p: DocPatch) => {
+    setTplPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setData((d) => {
+      const next = applyPatch(d, p);
+      const targets = buildDocSwarmTargets(p, next);
+      if (targets.length) {
+        queueMicrotask(() => setDocSwarmBatch({ id: Date.now(), targets }));
+      }
+      return next;
+    });
+  }, []);
   const onRestore = useCallback((prev: DocData) => setData(prev), []);
+  const onAiBusyChange = useCallback((busy: boolean, status: string) => {
+    setAiState({ busy, status });
+  }, []);
 
   const fresh = useCallback((): DocData => ({ ...emptyDoc(), ...seller, date: today }), [seller, today]);
 
@@ -322,6 +342,11 @@ export function Workbench({
     setDirty(false);
     setSession((n) => n + 1);
     setFocusKey(null);
+    setDocSwarmBatch(null);
+    setTplPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     dispatchFill({ type: "close" });
     window.history.replaceState(null, "", next.id ? `/doc?id=${next.id}` : "/doc");
   };
@@ -408,6 +433,40 @@ export function Workbench({
       });
     }
   };
+
+  /** 在右侧直接原版 PDF 预览当前选中的企业模板（与导出文件 100% 一致，含红章签名） */
+  const toggleTplPreview = async () => {
+    if (tplPreviewUrl) {
+      URL.revokeObjectURL(tplPreviewUrl);
+      setTplPreviewUrl(null);
+      return;
+    }
+    if (!templateId || !type) return;
+    setTplPreviewLoading(true);
+    try {
+      const res = await fetch("/api/trade-docs/export", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ templateId, type, data: st.current.data, format: "pdf" }),
+      });
+      if (!res.ok) {
+        const j = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(j.error || "原版预览生成失败");
+      }
+      const blob = await res.blob();
+      setTplPreviewUrl(URL.createObjectURL(blob));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "原版预览生成失败");
+    } finally {
+      setTplPreviewLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (tplPreviewUrl) URL.revokeObjectURL(tplPreviewUrl);
+    };
+  }, [tplPreviewUrl]);
 
   /** 导出自定义原版模板（.xlsx / .docx / PDF）或归档到 CRM 客户文件 */
   const exportCustom = async (kind: "native" | "pdf" | "archive") => {
@@ -608,6 +667,7 @@ export function Workbench({
             onFillAction={dispatchFill}
             officePdfEnabled={officePdfEnabled}
             prefill={chatPrefill}
+            onBusyChange={onAiBusyChange}
             onPatch={onPatch}
             onRestore={onRestore}
             onType={(next) => {
@@ -800,6 +860,12 @@ export function Workbench({
               企业原版模板：<b>{activeTemplate.name}</b>（.{activeTemplate.fileFormat}，100% 保留原字体、边框、公式与红章签名）
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
+              {officePdfEnabled && (
+                <Button size="xs" variant={tplPreviewUrl ? "brand" : "outline"} disabled={tplPreviewLoading || !!exporting} onClick={() => void toggleTplPreview()}>
+                  {tplPreviewLoading ? <LoaderCircle className="size-3 animate-spin" /> : <FileText className="size-3" />}
+                  {tplPreviewUrl ? "退出原版预览" : "原版预览"}
+                </Button>
+              )}
               <Button size="xs" variant="brand" disabled={!!exporting} onClick={() => void exportCustom("native")}>
                 {exporting === "native" ? <LoaderCircle className="size-3" /> : <Download className="size-3" />}
                 导出原样 .{activeTemplate.fileFormat}
@@ -821,10 +887,30 @@ export function Workbench({
           </div>
         )}
 
+        {type && activeTemplate && tplPreviewUrl ? (
+          <div className="min-h-0 flex-1 bg-muted/40 p-3">
+            <iframe
+              title={`${activeTemplate.name} 原版保真预览`}
+              src={`${tplPreviewUrl}#toolbar=0&navpanes=0&view=FitH`}
+              className="h-full w-full rounded-xl border border-line bg-white shadow-sm"
+            />
+          </div>
+        ) : (
         <div ref={scroller} className="min-h-0 flex-1 overflow-auto px-4 py-5">
           {type ? (
-            <div style={{ zoom }} className="mx-auto w-fit">
-              <TradeDocView type={type} data={data} />
+            <DocSwarmPreview
+              type={type}
+              data={data}
+              zoom={zoom}
+              scrollerRef={scroller}
+              batch={docSwarmBatch}
+              aiBusy={aiState.busy}
+              aiStatus={aiState.status}
+            />
+          ) : aiState.busy ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2.5 text-center text-[13px] text-muted-foreground">
+              <LoaderCircle className="size-6 animate-spin text-brand" />
+              <span>{aiState.status || "车车AI 正在分析资料…"}</span>
             </div>
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center">
@@ -836,6 +922,7 @@ export function Workbench({
             </div>
           )}
         </div>
+        )}
           </>
         )}
       </section>

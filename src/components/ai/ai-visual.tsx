@@ -1,8 +1,9 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowDownRight, ArrowUpRight, ChevronRight } from "@/components/icons";
+import { SWARM_CSS, playChartSwarm } from "@/components/trade-docs/swarm-engine";
 import type { Visual, VisualItem } from "@/lib/ai-visual";
 import { cn } from "@/lib/utils";
 
@@ -13,9 +14,17 @@ const fmt = (v: number, unit?: string) => `${Math.abs(v) >= 100_000 ? compact.fo
 /** 占比图的颜色：沿用站内图表色，超出的并进「其他」 */
 const SLICE = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
 
-export function VisualView({ v, onNavigate }: { v: Visual; onNavigate?: () => void }) {
+export function VisualView({ v, onNavigate, animate = false }: { v: Visual; onNavigate?: () => void; animate?: boolean }) {
+  const figRef = useRef<HTMLElement>(null);
+  const playedRef = useRef(false);
+  useEffect(() => {
+    if (!animate || playedRef.current || !figRef.current) return;
+    playedRef.current = true;
+    return playChartSwarm(figRef.current);
+  }, [animate]);
   return (
-    <figure className="ai-fade @container/vis overflow-hidden rounded-2xl border bg-card">
+    <figure ref={figRef} className="ai-fade @container/vis relative overflow-hidden rounded-2xl border bg-card">
+      {animate && <style>{SWARM_CSS}</style>}
       {v.title && <figcaption className="px-3.5 pt-3 text-[0.93em] font-medium">{v.title}</figcaption>}
       <div className="p-3.5 pt-2.5">
         {v.kind === "stats" ? (
@@ -48,7 +57,7 @@ function Stats({ items }: { items: VisualItem[] }) {
       className={cn("grid gap-2", items.length === 1 ? "grid-cols-1" : items.length % 3 === 0 ? "grid-cols-2 @md/vis:grid-cols-3" : "grid-cols-2")}
     >
       {items.map((it) => (
-        <div key={it.label} className="min-w-0 rounded-xl bg-muted/50 px-3 py-2.5">
+        <div key={it.label} data-swf-item="1" className="min-w-0 rounded-xl bg-muted/50 px-3 py-2.5">
           <div className="truncate text-[0.8em] text-muted-foreground">{it.label}</div>
           <div className="mt-0.5 truncate text-[1.3em] leading-tight font-semibold tabular-nums">{it.display ?? fmt(it.value ?? 0)}</div>
           {it.hint && (
@@ -76,8 +85,9 @@ function Bars({ items, unit }: { items: VisualItem[]; unit?: string }) {
       {items.map((it) => (
         <li
           key={it.label}
+          data-swf-item="1"
           title={`${it.label}：${fmt(it.value ?? 0, unit)}`}
-          className="grid grid-cols-[minmax(4rem,7.5rem)_1fr_auto] items-center gap-2.5"
+          className="grid grid-cols-[minmax(4rem,7.5rem)_1fr_auto] items-center gap-2.5 rounded-md"
         >
           <span className="truncate text-[0.86em] text-foreground/80">{it.label}</span>
           <span className="h-2.5 overflow-hidden rounded-full bg-muted">
@@ -222,6 +232,7 @@ function Donut({ items, unit }: { items: VisualItem[]; unit?: string }) {
         {slices.map((s, i) => (
           <li
             key={s.label}
+            data-swf-item="1"
             className={cn("flex items-center gap-2 rounded-md px-1 text-[0.86em]", hover === i && "bg-muted/60")}
             onPointerEnter={() => setHover(i)}
             onPointerLeave={() => setHover(null)}
@@ -253,7 +264,7 @@ function Table({ columns, rows }: { columns: string[]; rows: string[][] }) {
         </thead>
         <tbody>
           {rows.map((r, ri) => (
-            <tr key={ri} className="border-b last:border-0 hover:bg-muted/40">
+            <tr key={ri} data-swf-item="1" className="border-b last:border-0 hover:bg-muted/40">
               {r.map((cell, ci) => (
                 <td key={ci} className={cn("px-3.5 py-2", numeric[ci] ? "text-right tabular-nums" : "text-left", ci === 0 && "font-medium")}>
                   {cell}
@@ -286,7 +297,7 @@ function List({ items, onNavigate }: { items: VisualItem[]; onNavigate?: () => v
         );
         const cls = "flex items-center gap-2.5 rounded-xl px-1.5 py-1.5";
         return (
-          <li key={i}>
+          <li key={i} data-swf-item="1" className="rounded-xl">
             {it.href ? (
               <Link href={it.href} onClick={onNavigate} className={cn(cls, "transition-colors hover:bg-muted/60")}>
                 {body}
@@ -305,7 +316,7 @@ function Timeline({ items }: { items: VisualItem[] }) {
   return (
     <ol className="relative ml-1.5 space-y-3 border-l border-border pl-4">
       {items.map((it, i) => (
-        <li key={i} className="relative">
+        <li key={i} data-swf-item="1" className="relative rounded-md">
           <span
             className={cn("absolute top-1.5 -left-[1.36rem] size-2.5 rounded-full ring-2 ring-card", i === 0 ? "bg-brand" : "bg-muted-foreground/40")}
           />

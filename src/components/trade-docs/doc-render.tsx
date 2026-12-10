@@ -36,11 +36,15 @@ function Blank({ label }: { label: string }) {
   );
 }
 
-/** 有值显示值，没值显示占位 */
-function V({ v, l, className }: { v?: string | number | null; l: string; className?: string }) {
+/** 有值显示值，没值显示占位；带 fk 时供 AI 蜂群光标精准定位 */
+function V({ v, l, fk, className }: { v?: string | number | null; l: string; fk?: string; className?: string }) {
   const s = v == null ? "" : String(v).trim();
-  if (!s) return <Blank label={l} />;
-  return <span className={cn("whitespace-pre-line", className)}>{s}</span>;
+  if (!s) return <span data-fk={fk}><Blank label={l} /></span>;
+  return (
+    <span data-fk={fk} className={cn("whitespace-pre-line", className)}>
+      {s}
+    </span>
+  );
 }
 
 function Sheet({ children, className, style }: { children: React.ReactNode; className?: string; style?: React.CSSProperties }) {
@@ -194,12 +198,12 @@ function ProformaInvoice({ d }: { d: DocData }) {
   const totalCols = 6 + (hasImg ? 1 : 0) + (hasPacking ? 1 : 0) + (hasSpec ? 1 : 0);
 
   const meta: [string, React.ReactNode][] = [
-    ["PI No:", <V key="no" v={d.no} l="PI 号" />],
-    ...(d.jobNo ? ([["Job No:", d.jobNo]] as [string, React.ReactNode][]) : []),
-    ["Date:", <V key="date" v={fmtDate(d.date, "dmy")} l="日期" />],
-    ...(d.loadingPort ? ([["Loading port:", d.loadingPort]] as [string, React.ReactNode][]) : []),
-    ...(d.containerType || d.shipMode ? ([["Type:", d.containerType || d.shipMode]] as [string, React.ReactNode][]) : []),
-    ...(d.validity ? ([["Validity:", d.validity]] as [string, React.ReactNode][]) : []),
+    ["PI No:", <V key="no" fk="no" v={d.no} l="PI 号" />],
+    ...(d.jobNo ? ([["Job No:", <span key="job" data-fk="jobNo">{d.jobNo}</span>]] as [string, React.ReactNode][]) : []),
+    ["Date:", <V key="date" fk="date" v={fmtDate(d.date, "dmy")} l="日期" />],
+    ...(d.loadingPort ? ([["Loading port:", <span key="pol" data-fk="loadingPort">{d.loadingPort}</span>]] as [string, React.ReactNode][]) : []),
+    ...(d.containerType || d.shipMode ? ([["Type:", <span key="ct" data-fk="containerType">{d.containerType || d.shipMode}</span>]] as [string, React.ReactNode][]) : []),
+    ...(d.validity ? ([["Validity:", <span key="val" data-fk="validity">{d.validity}</span>]] as [string, React.ReactNode][]) : []),
   ];
 
   const hasVisualStamp = !!(d.sellerStampUrl || d.sellerSignatureUrl);
@@ -227,35 +231,35 @@ function ProformaInvoice({ d }: { d: DocData }) {
             <tr>
               <td className="w-[26mm] pr-2 font-semibold whitespace-nowrap">TO:</td>
               <td className="font-semibold uppercase">
-                <V v={d.buyerName} l="买方名称" />
+                <V fk="buyerName" v={d.buyerName} l="买方名称" />
               </td>
             </tr>
             <tr>
               <td className="pr-2 font-semibold whitespace-nowrap">Address:</td>
-              <td className="whitespace-pre-line">{d.buyerAddress || ""}</td>
+              <td data-fk="buyerAddress" className="whitespace-pre-line">{d.buyerAddress || ""}</td>
             </tr>
             {d.buyerTel && (
               <tr>
                 <td className="pr-2 font-semibold whitespace-nowrap">Tel:</td>
-                <td>{d.buyerTel}</td>
+                <td data-fk="buyerTel">{d.buyerTel}</td>
               </tr>
             )}
             {d.buyerWebsite && (
               <tr>
                 <td className="pr-2 font-semibold whitespace-nowrap">Website:</td>
-                <td>{d.buyerWebsite}</td>
+                <td data-fk="buyerWebsite">{d.buyerWebsite}</td>
               </tr>
             )}
             {d.buyerEmail && (
               <tr>
                 <td className="pr-2 font-semibold whitespace-nowrap">Mail address:</td>
-                <td>{d.buyerEmail}</td>
+                <td data-fk="buyerEmail">{d.buyerEmail}</td>
               </tr>
             )}
             {d.buyerContact && (
               <tr>
                 <td className="pr-2 font-semibold whitespace-nowrap">Contact person:</td>
-                <td>{d.buyerContact}</td>
+                <td data-fk="buyerContact">{d.buyerContact}</td>
               </tr>
             )}
           </tbody>
@@ -303,17 +307,17 @@ function ProformaInvoice({ d }: { d: DocData }) {
                   {it.packing}
                 </td>
               )}
-              <td className="border border-neutral-800 px-1.5 py-1.5 text-center align-middle whitespace-pre-line">{it.itemNo}</td>
-              <td className="border border-neutral-800 px-1.5 py-1.5 align-middle">
+              <td data-fk={`item:${i}:itemNo`} className="border border-neutral-800 px-1.5 py-1.5 text-center align-middle whitespace-pre-line">{it.itemNo}</td>
+              <td data-fk={`item:${i}:name`} className="border border-neutral-800 px-1.5 py-1.5 align-middle">
                 {it.name ? <p className="uppercase">{it.name}</p> : <Blank label="品名" />}
                 {it.desc && <p className="mt-0.5 text-[9.5px] whitespace-pre-line text-neutral-700">{it.desc}</p>}
               </td>
-              {hasSpec && <td className="border border-neutral-800 px-1.5 py-1.5 text-center align-middle whitespace-pre-line">{it.spec}</td>}
+              {hasSpec && <td data-fk={`item:${i}:spec`} className="border border-neutral-800 px-1.5 py-1.5 text-center align-middle whitespace-pre-line">{it.spec}</td>}
               <td className="border border-neutral-800 px-1 py-1.5 text-center align-middle lowercase">{it.unit || "pcs"}</td>
-              <td className="border border-neutral-800 px-1 py-1.5 text-center align-middle tabular-nums">
+              <td data-fk={`item:${i}:qty`} className="border border-neutral-800 px-1 py-1.5 text-center align-middle tabular-nums">
                 {hasNum(it.qty) ? formatQty(parseNum(it.qty)) : <Blank label="数量" />}
               </td>
-              <td className="border border-neutral-800 px-1.5 py-1.5 text-right align-middle tabular-nums whitespace-nowrap">
+              <td data-fk={`item:${i}:unitPrice`} className="border border-neutral-800 px-1.5 py-1.5 text-right align-middle tabular-nums whitespace-nowrap">
                 {hasNum(it.unitPrice) ? formatMoneySymbol(parseNum(it.unitPrice), currency) : <Blank label="单价" />}
               </td>
               <td className="border border-neutral-800 px-1.5 py-1.5 text-right align-middle tabular-nums whitespace-nowrap">
@@ -441,7 +445,7 @@ function SalesContract({ d }: { d: DocData }) {
       ),
     ],
     ["Partial Shipment / Transhipment", `${d.partialShipment || "ALLOWED"} / ${d.transhipment || "ALLOWED"}`],
-    ["Terms of Payment", <V key="pay" v={d.paymentTerm} l="付款方式" />],
+    ["Terms of Payment", <V key="pay" fk="paymentTerm" v={d.paymentTerm} l="付款方式" />],
   ];
   const extra = (d.terms || "")
     .split("\n")
@@ -458,13 +462,13 @@ function SalesContract({ d }: { d: DocData }) {
           <tr>
             <td className="pr-3 font-bold">Contract No.:</td>
             <td>
-              <V v={d.no} l="合同号" />
+              <V fk="no" v={d.no} l="合同号" />
             </td>
           </tr>
           <tr>
             <td className="pr-3 font-bold">Date:</td>
             <td>
-              <V v={fmtDate(d.date, "en")} l="日期" />
+              <V fk="date" v={fmtDate(d.date, "en")} l="日期" />
             </td>
           </tr>
           {d.issuePlace && (
@@ -600,25 +604,25 @@ function InvoiceHead({ d, title }: { d: DocData; title: string }) {
         <tbody>
           <tr>
             <td className="border border-neutral-800 px-2 py-1 font-bold">CONTRACT NO.:</td>
-            <td className="border border-neutral-800 px-2 py-1 text-center uppercase">{d.contractNo || d.no}</td>
+            <td data-fk="contractNo" className="border border-neutral-800 px-2 py-1 text-center uppercase">{d.contractNo || d.no}</td>
             <td className="border border-neutral-800 px-2 py-1 text-right font-bold">INVOICE NO.:</td>
             <td className="border border-neutral-800 px-2 py-1 text-center uppercase">
-              <V v={d.no} l="发票号" />
+              <V fk="no" v={d.no} l="发票号" />
             </td>
           </tr>
           <tr>
             <td className="border border-neutral-800 px-2 py-1 font-bold">L/C NO.:</td>
-            <td className="border border-neutral-800 px-2 py-1 text-center uppercase">{d.lcNo || ""}</td>
+            <td data-fk="lcNo" className="border border-neutral-800 px-2 py-1 text-center uppercase">{d.lcNo || ""}</td>
             <td className="border border-neutral-800 px-2 py-1 text-right font-bold">DATE:</td>
             <td className="border border-neutral-800 px-2 py-1 text-center uppercase">
-              <V v={fmtDate(d.date)} l="日期" />
+              <V fk="date" v={fmtDate(d.date)} l="日期" />
             </td>
           </tr>
           <tr>
             <td className="border border-neutral-800 px-2 py-1.5 align-middle font-bold">MESSRS.:</td>
             <td colSpan={3} className="border border-neutral-800 px-2 py-1.5 leading-snug whitespace-pre-line uppercase">
-              <V v={d.buyerName} l="买方名称" />
-              {d.buyerAddress ? `, ${d.buyerAddress}` : ""}
+              <V fk="buyerName" v={d.buyerName} l="买方名称" />
+              {d.buyerAddress ? <span data-fk="buyerAddress">{`, ${d.buyerAddress}`}</span> : ""}
             </td>
           </tr>
         </tbody>
@@ -662,15 +666,15 @@ function CommercialInvoice({ d }: { d: DocData }) {
           {rows.map((it, i) => (
             <tr key={i} className="break-inside-avoid">
               {i === 0 && (
-                <td className={cn(td, "align-middle whitespace-pre-line uppercase")} rowSpan={span}>
+                <td data-fk="marks" className={cn(td, "align-middle whitespace-pre-line uppercase")} rowSpan={span}>
                   {d.marks || "N/M"}
                 </td>
               )}
-              <td className={cn(td, "py-1.5 align-middle whitespace-pre-line uppercase")}>{itemText(it) || <Blank label="品名" />}</td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>
+              <td data-fk={`item:${i}:name`} className={cn(td, "py-1.5 align-middle whitespace-pre-line uppercase")}>{itemText(it) || <Blank label="品名" />}</td>
+              <td data-fk={`item:${i}:qty`} className={cn(td, "text-center align-middle tabular-nums")}>
                 {hasNum(it.qty) ? `${formatQty(parseNum(it.qty))}${t.mixedUnits ? ` ${unitOf(it)}` : ""}` : <Blank label="数量" />}
               </td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>
+              <td data-fk={`item:${i}:unitPrice`} className={cn(td, "text-center align-middle tabular-nums")}>
                 {hasNum(it.unitPrice) ? formatPrice(parseNum(it.unitPrice)) : <Blank label="单价" />}
               </td>
               <td className={cn(td, "text-center align-middle tabular-nums whitespace-nowrap")}>
@@ -777,18 +781,18 @@ function PackingList({ d }: { d: DocData }) {
           {rows.map((it, i) => (
             <tr key={i} className="break-inside-avoid">
               {i === 0 && (
-                <td className={cn(td, "align-middle whitespace-pre-line uppercase")} rowSpan={rows.length}>
+                <td data-fk="marks" className={cn(td, "align-middle whitespace-pre-line uppercase")} rowSpan={rows.length}>
                   {d.marks || "N/M"}
                 </td>
               )}
-              <td className={cn(td, "py-1.5 align-middle whitespace-pre-line uppercase")}>{itemText(it) || <Blank label="品名" />}</td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>
+              <td data-fk={`item:${i}:name`} className={cn(td, "py-1.5 align-middle whitespace-pre-line uppercase")}>{itemText(it) || <Blank label="品名" />}</td>
+              <td data-fk={`item:${i}:qty`} className={cn(td, "text-center align-middle tabular-nums")}>
                 {hasNum(it.qty) ? `${formatQty(parseNum(it.qty))}${t.mixedUnits ? ` ${unitOf(it)}` : ""}` : <Blank label="数量" />}
               </td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.cartons) ? formatQty(parseNum(it.cartons)) : ""}</td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.nw) ? kg2(parseNum(it.nw)) : ""}</td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.gw) ? kg2(parseNum(it.gw)) : ""}</td>
-              <td className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.cbm) ? cbm3(parseNum(it.cbm)) : ""}</td>
+              <td data-fk={`item:${i}:cartons`} className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.cartons) ? formatQty(parseNum(it.cartons)) : ""}</td>
+              <td data-fk={`item:${i}:nw`} className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.nw) ? kg2(parseNum(it.nw)) : ""}</td>
+              <td data-fk={`item:${i}:gw`} className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.gw) ? kg2(parseNum(it.gw)) : ""}</td>
+              <td data-fk={`item:${i}:cbm`} className={cn(td, "text-center align-middle tabular-nums")}>{hasNum(it.cbm) ? cbm3(parseNum(it.cbm)) : ""}</td>
             </tr>
           ))}
           <tr className="font-bold">
@@ -902,7 +906,7 @@ function BookingInstruction({ d }: { d: DocData }) {
             <td className={box}>
               <p className={lab}>Consignee（收货人）:</p>
               <div className="mt-0.5 uppercase">
-                <V v={d.consignee} l="收货人" />
+                <V fk="consignee" v={d.consignee} l="收货人" />
               </div>
             </td>
             <td className="border border-neutral-800 p-0 align-top">
@@ -932,7 +936,7 @@ function BookingInstruction({ d }: { d: DocData }) {
             <td className={box}>
               <p className={lab}>Notify Party（通知人）:</p>
               <div className="mt-0.5 uppercase">
-                <V v={d.notifyParty} l="通知人" />
+                <V fk="notifyParty" v={d.notifyParty} l="通知人" />
               </div>
             </td>
             <td className="border border-neutral-800 p-0 align-top">
@@ -966,15 +970,15 @@ function BookingInstruction({ d }: { d: DocData }) {
         <tbody>
           <tr>
             {[
-              ["Vessel Name / Voy. No.", d.vessel, ""],
-              ["Clsg Time（截关时间）", d.closingTime, ""],
-              ["Port of Loading（装货港）", d.loadingPort, "装货港"],
-              ["Port of Discharge（卸货港）", d.dischargePort, "卸货港"],
-              ["Final Destination", d.destination || d.dischargePort, ""],
-            ].map(([k, v, l]) => (
+              ["Vessel Name / Voy. No.", d.vessel, "", "vessel"],
+              ["Clsg Time（截关时间）", d.closingTime, "", "closingTime"],
+              ["Port of Loading（装货港）", d.loadingPort, "装货港", "loadingPort"],
+              ["Port of Discharge（卸货港）", d.dischargePort, "卸货港", "dischargePort"],
+              ["Final Destination", d.destination || d.dischargePort, "", "destination"],
+            ].map(([k, v, l, fk]) => (
               <td key={k} className={box}>
                 <p className="text-[8.5px] font-bold text-neutral-700">{k}</p>
-                <p className="mt-0.5 uppercase">{l ? <V v={v} l={l} /> : v}</p>
+                <p data-fk={!l ? fk : undefined} className="mt-0.5 uppercase">{l ? <V fk={fk} v={v} l={l} /> : v}</p>
               </td>
             ))}
           </tr>
@@ -1096,13 +1100,13 @@ function BillOfLading({ d }: { d: DocData }) {
             <div className="min-h-[28mm] p-2">
               <p className="text-[9.5px] font-bold">2. Consignee</p>
               <div className="mt-0.5 uppercase">
-                <V v={d.consignee} l="收货人" />
+                <V fk="consignee" v={d.consignee} l="收货人" />
               </div>
             </div>
             <div className="min-h-[30mm] p-2">
               <p className="text-[9.5px] font-bold">3. Notify Party</p>
               <div className="mt-0.5 uppercase">
-                <V v={d.notifyParty} l="通知人" />
+                <V fk="notifyParty" v={d.notifyParty} l="通知人" />
               </div>
             </div>
           </div>
@@ -1112,7 +1116,7 @@ function BillOfLading({ d }: { d: DocData }) {
             <div className="flex items-start justify-between gap-2 p-2">
               <div>
                 <p className="text-[9.5px] font-bold">Bill of Lading No.</p>
-                <p className="mt-0.5 text-[11.5px] font-bold uppercase">{d.blNo || "—"}</p>
+                <p data-fk="blNo" className="mt-0.5 text-[11.5px] font-bold uppercase">{d.blNo || "—"}</p>
               </div>
               <div className="text-right">
                 <p className="text-[11px] font-bold tracking-wider uppercase">{d.carrier || "BILL OF LADING"}</p>
@@ -1152,12 +1156,12 @@ function BillOfLading({ d }: { d: DocData }) {
           <div className="grid grid-cols-[1.15fr_1.15fr_0.9fr_0.8fr]">
             <div className="p-1.5">
               <p className="text-[9px] font-bold">6. Ocean Vessel Voy No.</p>
-              <p className="uppercase">{d.vessel || ""}</p>
+              <p data-fk="vessel" className="uppercase">{d.vessel || ""}</p>
             </div>
             <div className="p-1.5">
               <p className="text-[9px] font-bold">7. Port of Loading</p>
               <p className="uppercase">
-                <V v={d.loadingPort} l="装货港" />
+                <V fk="loadingPort" v={d.loadingPort} l="装货港" />
               </p>
             </div>
             <div className="p-1.5">
@@ -1173,12 +1177,12 @@ function BillOfLading({ d }: { d: DocData }) {
             <div className="p-1.5">
               <p className="text-[9px] font-bold">8. Port of Discharge</p>
               <p className="uppercase">
-                <V v={d.dischargePort} l="卸货港" />
+                <V fk="dischargePort" v={d.dischargePort} l="卸货港" />
               </p>
             </div>
             <div className="p-1.5">
               <p className="text-[9px] font-bold">9. Combined Transport Place of Delivery</p>
-              <p className="uppercase">{d.destination || d.dischargePort || ""}</p>
+              <p data-fk="destination" className="uppercase">{d.destination || d.dischargePort || ""}</p>
             </div>
             <div className="p-1.5">
               <p className="text-[9px] font-bold">Type of Movement</p>
@@ -1335,8 +1339,8 @@ function CertificateOfOrigin({ d }: { d: DocData }) {
               <td className="border-r border-b border-neutral-800 p-1.5 align-top">
                 <p className={lab}>2. Consignee</p>
                 <p className="mt-0.5 whitespace-pre-line uppercase">
-                  <V v={d.buyerName} l="收货人" />
-                  {d.buyerAddress ? `\n${d.buyerAddress}` : ""}
+                  <V fk="buyerName" v={d.buyerName} l="收货人" />
+                  {d.buyerAddress ? <span data-fk="buyerAddress">{`\n${d.buyerAddress}`}</span> : ""}
                 </p>
               </td>
             </tr>
@@ -1354,7 +1358,7 @@ function CertificateOfOrigin({ d }: { d: DocData }) {
               <td className="h-[12mm] border-r border-b border-neutral-800 p-1.5 align-top">
                 <p className={lab}>4. Country / region of destination</p>
                 <p className="mt-0.5 uppercase">
-                  <V v={d.destCountry} l="目的国" />
+                  <V fk="destCountry" v={d.destCountry} l="目的国" />
                 </p>
               </td>
             </tr>
@@ -1391,14 +1395,14 @@ function CertificateOfOrigin({ d }: { d: DocData }) {
                 {d.issuingBank && !combinedUpper.includes("ISSUING BANK") && `\nISSUING BANK: ${d.issuingBank}`}
                 {"\n***"}
               </td>
-              <td className="border-r border-b border-neutral-800 p-1.5 text-center align-top tabular-nums">
+              <td data-fk="hsCode" className="border-r border-b border-neutral-800 p-1.5 text-center align-top tabular-nums">
                 {d.hsCode ? d.hsCode.replace(/\./g, "") : <Blank label="HS 编码" />}
               </td>
               <td className="border-r border-b border-neutral-800 p-1.5 text-center align-top uppercase">{qty}</td>
               <td className="border-b border-neutral-800 p-1.5 text-center align-top uppercase">
-                <V v={d.no} l="发票号" />
+                <V fk="no" v={d.no} l="发票号" />
                 <br />
-                <V v={fmtDate(d.date)} l="发票日期" />
+                <V fk="date" v={fmtDate(d.date)} l="发票日期" />
               </td>
             </tr>
           </tbody>
@@ -1446,13 +1450,13 @@ function ShipmentLines({ d }: { d: DocData }) {
   add("COVER NOTE NO.:", d.coverNote, !!d.coverNote);
   add("CARRIER:", d.carrier, !!d.carrier);
   add("L/C NO.:", d.lcNo, !!d.lcNo);
-  add("B/L NO.:", <V key="bl" v={d.blNo} l="提单号" />);
-  add("VESSEL NAME / VOY:", <V key="v" v={d.vessel} l="船名航次" />);
-  add("ON BOARD DATE:", <V key="ob" v={fmtDate(d.onBoardDate)} l="装船日期" />);
+  add("B/L NO.:", <V key="bl" fk="blNo" v={d.blNo} l="提单号" />);
+  add("VESSEL NAME / VOY:", <V key="v" fk="vessel" v={d.vessel} l="船名航次" />);
+  add("ON BOARD DATE:", <V key="ob" fk="onBoardDate" v={fmtDate(d.onBoardDate)} l="装船日期" />);
   add("ETA DESTINATION PORT:", fmtDate(d.eta), !!d.eta);
-  add("PORT OF LOADING:", <V key="pol" v={d.loadingPort} l="装货港" />);
-  add("PORT OF DISCHARGE:", <V key="pod" v={d.dischargePort} l="卸货港" />);
-  add("INVOICE NO.:", <V key="no" v={d.no} l="发票号" />);
+  add("PORT OF LOADING:", <V key="pol" fk="loadingPort" v={d.loadingPort} l="装货港" />);
+  add("PORT OF DISCHARGE:", <V key="pod" fk="dischargePort" v={d.dischargePort} l="卸货港" />);
+  add("INVOICE NO.:", <V key="no" fk="no" v={d.no} l="发票号" />);
   add("AMOUNT:", t.total ? `${cur(d)} ${formatAmount(t.total)}` : "", !!t.total);
   add("CONTAINER NO.:", d.containers, !!d.containers);
   add("DESCRIPTION:", goodsDescription(d) || <Blank key="g" label="货物描述" />);
@@ -1526,7 +1530,7 @@ function BeneficiaryCertificate({ d }: { d: DocData }) {
       <h1 style={FONT_HEAD} className="mb-5 text-center text-[22px] font-normal tracking-[0.08em] uppercase">
         {(d.certTitle || "CERTIFICATE").toUpperCase()}
       </h1>
-      <p className="text-[11.5px] leading-[1.55] uppercase">
+      <p data-fk="certText" className="text-[11.5px] leading-[1.55] uppercase">
         WE HEREBY CERTIFY THAT {statement ? statement : <Blank label="证明内容" />}
       </p>
       <Recipients text={d.recipients} />
@@ -1547,7 +1551,7 @@ function BillOfExchange({ d }: { d: DocData }) {
     <section className="border-2 border-neutral-900 p-5 break-inside-avoid">
       <div className="flex items-start justify-between">
         <p>
-          <b>No.</b> <V v={d.no} l="发票号" />
+          <b>No.</b> <V fk="no" v={d.no} l="发票号" />
         </p>
         <p style={FONT_HEAD} className="text-[16px] font-bold tracking-[0.14em]">
           BILL OF EXCHANGE
@@ -1564,7 +1568,7 @@ function BillOfExchange({ d }: { d: DocData }) {
         AT <b>{(d.draftTenor || "").replace(/^AT\s+/i, "") || <Blank label="期限" />}</b> OF THIS {which} OF EXCHANGE (
         {which === "FIRST" ? "SECOND" : "FIRST"} OF THE SAME TENOR AND DATE BEING UNPAID) PAY TO THE ORDER OF{" "}
         <b>
-          <V v={d.payee} l="收款人 / 议付行" />
+          <V fk="payee" v={d.payee} l="收款人 / 议付行" />
         </b>{" "}
         THE SUM OF <b>{amount ? amountInWords(amount, cur(d)).replace(/^SAY\s+/, "") : <Blank label="大写金额" />}</b>
       </p>
@@ -1577,7 +1581,7 @@ function BillOfExchange({ d }: { d: DocData }) {
         <div>
           <p className="font-bold">TO:</p>
           <p className="whitespace-pre-line uppercase">
-            <V v={drawee} l="付款人" />
+            <V fk="drawee" v={drawee} l="付款人" />
           </p>
         </div>
         <div className="text-center">

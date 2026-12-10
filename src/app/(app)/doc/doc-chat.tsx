@@ -257,6 +257,7 @@ export function DocChat({
   onFillAction,
   officePdfEnabled,
   prefill,
+  onBusyChange,
   onPatch,
   onRestore,
   onType,
@@ -273,6 +274,7 @@ export function DocChat({
   onFillAction?: (a: FillAction) => void;
   officePdfEnabled?: boolean;
   prefill?: { id: number; text: string } | null;
+  onBusyChange?: (busy: boolean, status: string) => void;
   onPatch: (p: DocPatch) => void;
   onRestore: (d: DocData) => void;
   onType: (t: DocType) => void;
@@ -320,6 +322,13 @@ export function DocChat({
   useEffect(() => {
     if (busy) voiceDetachRef.current();
   }, [busy]);
+  const busyCbRef = useRef(onBusyChange);
+  useLayoutEffect(() => {
+    busyCbRef.current = onBusyChange;
+  });
+  useEffect(() => {
+    busyCbRef.current?.(busy, status);
+  }, [busy, status]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -516,6 +525,7 @@ export function DocChat({
             onType(e.type);
             break;
           case "patch":
+            setStatus("正在呼叫小弟填写");
             onPatch(e.patch);
             update((m) => ({
               ...m,

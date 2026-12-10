@@ -175,12 +175,12 @@ const TOOLS: ToolSpec[] = [
 ];
 
 const STATUS: Record<string, { doing: string; done: string }> = {
-  update_document: { doing: "正在填写单据", done: "已更新单据字段" },
+  update_document: { doing: "正在呼叫小弟填写", done: "已呼叫小弟填写单据" },
   ask_user: { doing: "整理需要你补充的信息", done: "已发送补充信息卡片" },
   find_orders: { doing: "在 CRM 里找订单", done: "已查询 CRM 订单" },
-  load_order: { doing: "带入订单数据", done: "已带入订单数据" },
+  load_order: { doing: "带入订单数据，准备呼叫小弟填写", done: "已带入订单数据" },
   find_customers: { doing: "在 CRM 里找客户", done: "已查询 CRM 客户" },
-  load_customer: { doing: "带入客户信息", done: "已带入客户信息" },
+  load_customer: { doing: "带入客户信息，准备呼叫小弟填写", done: "已带入客户信息" },
   find_products: { doing: "查产品库", done: "已查询产品库" },
 };
 

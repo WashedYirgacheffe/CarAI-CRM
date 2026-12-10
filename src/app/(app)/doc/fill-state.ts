@@ -125,6 +125,6 @@ export function fillReducer(s: FillState | null, a: FillAction): FillState | nul
   return s;
 }
 
-export function fillFileUrl(file: { key: string; name: string }, as?: "pdf") {
-  return `/api/ai/doc/fill/file?key=${encodeURIComponent(file.key)}&name=${encodeURIComponent(file.name)}${as ? `&as=${as}` : ""}`;
+export function fillFileUrl(file: { key: string; name: string }, as?: "pdf", inline?: boolean) {
+  return `/api/ai/doc/fill/file?key=${encodeURIComponent(file.key)}&name=${encodeURIComponent(file.name)}${as ? `&as=${as}` : ""}${inline ? "&inline=1" : ""}`;
 }
