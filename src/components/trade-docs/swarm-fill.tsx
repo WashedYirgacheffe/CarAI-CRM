@@ -418,7 +418,7 @@ export function SwarmFill({
               <span className="text-destructive">{state.error}</span>
             ) : working ? (
               <>
-                <LoaderCircle className="size-3 shrink-0 animate-spin text-brand" />
+                <LoaderCircle className="size-3 shrink-0 text-brand" />
                 <span>
                   {totalTasks ? `小弟填写中 ${doneTasks}/${totalTasks}` : state.statusText || "正在读取模板与资料…"}
                 </span>
@@ -448,7 +448,7 @@ export function SwarmFill({
                 aria-selected={showPdf}
                 onClick={() => setViewPref("pdf")}
                 className={cn(
-                  "rounded-md px-2 py-0.5 transition-colors",
+                  "rounded-md px-2 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   showPdf ? "bg-card font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -460,7 +460,7 @@ export function SwarmFill({
                 aria-selected={!showPdf}
                 onClick={() => setViewPref("live")}
                 className={cn(
-                  "rounded-md px-2 py-0.5 transition-colors",
+                  "rounded-md px-2 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   !showPdf ? "bg-card font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -483,13 +483,13 @@ export function SwarmFill({
                 </Button>
               )}
               <Button size="xs" variant="outline" disabled={archiving} onClick={() => void archive()}>
-                {archiving ? <LoaderCircle className="size-3 animate-spin" /> : <Archive className="size-3" />} 存到客户文件
+                {archiving ? <LoaderCircle className="size-3" /> : <Archive className="size-3" />} 存到客户文件
               </Button>
             </>
           ) : (
             state.phase !== "error" && (
               <span className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-[11.5px] text-muted-foreground">
-                <LoaderCircle className="size-3 animate-spin" /> {totalTasks ? "填写中" : "加载中"}
+                <LoaderCircle className="size-3" /> {totalTasks ? "填写中" : "加载中"}
               </span>
             )
           )}
@@ -513,7 +513,7 @@ export function SwarmFill({
         <div ref={scrollerRef} className="swf-stage relative min-h-0 flex-1 overflow-auto bg-muted/40 px-6 py-6">
           {!model ? (
             <div className="flex h-full flex-col items-center justify-center gap-2.5 text-[13px] text-muted-foreground">
-              <LoaderCircle className="size-6 animate-spin text-brand" />
+              <LoaderCircle className="size-6 text-brand" />
               <span>{state.statusText || "正在读取模板…"}</span>
             </div>
           ) : (
@@ -536,8 +536,8 @@ export function SwarmFill({
               <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-20" />
               {/* AI 思考/读资料时显示正常的加载提示条，光标绝不乱跳 */}
               {thinkingWait && state.phase !== "error" && (
-                <div className="pointer-events-none sticky top-3 z-30 mx-auto -mt-2 flex w-fit items-center gap-2 rounded-full border border-line bg-card/95 px-3.5 py-1.5 text-[12.5px] font-medium text-foreground shadow-md backdrop-blur">
-                  <LoaderCircle className="size-3.5 animate-spin text-brand" />
+                <div className="pointer-events-none sticky top-3 z-30 mx-auto -mt-2 flex w-fit items-center gap-2 rounded-full bg-card/95 px-3.5 py-1.5 text-[12.5px] font-medium text-foreground shadow-e2 backdrop-blur">
+                  <LoaderCircle className="size-3.5 text-brand" />
                   <span>{state.statusText || "正在分析资料，准备呼叫小弟填写…"}</span>
                 </div>
               )}
@@ -555,7 +555,7 @@ export function SwarmFill({
               key={`${m.label}-${i}`}
               type="button"
               onClick={() => onPickMissing?.(m)}
-              className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+              className="inline-flex min-h-7 items-center rounded-full border border-warn/30 bg-warn-soft px-2.5 py-0.5 text-warn transition-colors hover:bg-warn-soft/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {m.label}
               {m.ref ? <span className="ml-1 text-[10.5px] opacity-60">{m.ref}</span> : null}

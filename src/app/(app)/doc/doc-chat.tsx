@@ -24,6 +24,7 @@ export type ChatCard = DocCard & { done?: boolean; values?: Record<string, strin
 export type ChatMsg = {
   role: "user" | "assistant";
   text: string;
+  attachments?: { name: string; role?: "template" | "data" }[];
   thinking?: string;
   card?: ChatCard;
   steps?: string[];
@@ -42,6 +43,10 @@ function historyOf(msgs: ChatMsg[]) {
   return msgs
     .map((m) => {
       let text = m.text.trim();
+      if (m.attachments?.length) {
+        const list = m.attachments.map((a) => `${a.role === "template" ? "[模板] " : ""}${a.name}`).join("、");
+        text += `${text ? "\n" : ""}[附件：${list}]`;
+      }
       if (m.card) {
         const asked = m.card.fields.map((f) => f.label).join("、");
         text += `${text ? "\n" : ""}[已发填写卡片「${m.card.title}」：${asked}]`;
@@ -68,7 +73,7 @@ function CardView({ card, live, onSubmit }: { card: ChatCard; live: boolean; onS
   const done = !!card.done;
   const missing = card.fields.filter((f) => f.required && !values[f.key]?.trim());
   return (
-    <div className="ac-rise max-w-[34rem] rounded-2xl border border-line bg-card p-3.5 shadow-e1">
+    <div className="ac-rise max-w-[34rem] rounded-2xl bg-card p-3.5 shadow-e1">
       <div className="mb-2.5 flex items-start gap-2">
         <FileText className="mt-0.5 size-4 shrink-0 text-brand" />
         <div className="min-w-0">
@@ -86,7 +91,12 @@ function CardView({ card, live, onSubmit }: { card: ChatCard; live: boolean; onS
           <div key={f.key} className="space-y-1">
             <label htmlFor={`card-${f.key}`} className="flex items-center gap-1 text-[12px] text-muted-foreground">
               {f.label}
-              {f.required && <span className="text-amber-600">*</span>}
+              {f.required && (
+                <>
+                  <span aria-hidden className="text-warn">*</span>
+                  <span className="sr-only">（必填）</span>
+                </>
+              )}
             </label>
             <FieldInput
               id={`card-${f.key}`}
@@ -174,9 +184,33 @@ function Message({
   if (m.role === "user") {
     return (
       <div className="flex justify-end">
-        <p className="max-w-[85%] rounded-[18px] bg-[var(--own-bubble)] px-3.5 py-[7px] text-[14px] leading-6 break-words whitespace-pre-wrap">
-          {m.text.length > 1200 ? `${m.text.slice(0, 1200)}…（共 ${m.text.length} 字）` : m.text}
-        </p>
+        <div className="max-w-[85%] space-y-1.5 rounded-[18px] bg-[var(--own-bubble)] px-3.5 py-[7px] text-[14px] leading-6 break-words">
+          {m.text && (
+            <p className="whitespace-pre-wrap">
+              {m.text.length > 1200 ? `${m.text.slice(0, 1200)}…（共 ${m.text.length} 字）` : m.text}
+            </p>
+          )}
+          {!!m.attachments?.length && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {m.attachments.map((a, idx) => (
+                <span
+                  key={`${a.name}-${idx}`}
+                  className="inline-flex max-w-full items-center gap-1 rounded-full bg-card/85 px-2 py-0.5 text-[12px] leading-5 text-foreground/85"
+                >
+                  {a.role === "template" ? (
+                    <>
+                      <FileSpreadsheet className="size-3 shrink-0 text-brand" />
+                      <span className="shrink-0 rounded-full bg-brand-soft px-1.5 text-[10.5px] font-medium text-brand-ink">模板</span>
+                    </>
+                  ) : (
+                    <Paperclip className="size-3 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="truncate">{a.name}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -206,7 +240,7 @@ function Message({
           </div>
         )}
         {!live && m.fillFile && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-card px-3 py-2 text-[12.5px] shadow-e1">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl bg-card px-3 py-2 text-[12.5px] shadow-e1">
             {m.fillFile.format === "xlsx" ? (
               <FileSpreadsheet className="size-4 shrink-0 text-ok" />
             ) : (
@@ -283,6 +317,7 @@ export function DocChat({
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<DocAttachment[]>([]);
   const [extracting, setExtracting] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [holdHud, setHoldHud] = useState({ holding: false, canceling: false });
   const [status, setStatus] = useState("");
@@ -410,19 +445,21 @@ export function DocChat({
     const tplAtt = !opts ? curAtts.find((a) => a.role === "template" && a.fileKey && a.fileFormat) : undefined;
     const curFill = latest.current.fill;
     const useFill = !!onFillAction && (!!tplAtt || (!opts && !!curFill));
-    const displayText = [
-      message,
-      ...curAtts.map((a) => `${a.role === "template" && a.fileKey ? "📋 [模板]" : "📎"} ${a.name}`),
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const msgAtts = curAtts.map((a) => ({
+      name: a.name,
+      ...(a.fileKey ? { role: a.role ?? ("data" as const) } : {}),
+    }));
     stick.current = true;
     setInput("");
     if (!opts) setAttachments([]);
     setBusy(true);
     setStatus(useFill ? "正在读取模板" : "正在思考");
     setSince(started);
-    setMessages((ms) => [...ms, { role: "user", text: displayText }, { role: "assistant", text: "", steps: [], changed: [] }]);
+    setMessages((ms) => [
+      ...ms,
+      { role: "user", text: message, ...(msgAtts.length ? { attachments: msgAtts } : {}) },
+      { role: "assistant", text: "", steps: [], changed: [] },
+    ]);
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
@@ -625,7 +662,35 @@ export function DocChat({
   const lastUndoIdx = messages.findLastIndex((m) => !!m.undoData && !m.undone);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      className="relative flex h-full min-h-0 flex-col"
+      onDragOver={(e) => {
+        if (!enabled || busy) return;
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragging(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        if (!enabled || busy) return;
+        const files = e.dataTransfer.files;
+        if (files?.length) void onAttachFiles(files);
+      }}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-brand bg-brand-soft/85 text-center backdrop-blur-xs">
+          <Paperclip className="size-5 text-brand" />
+          <p className="text-[13.5px] font-medium text-brand-ink">松手上传模板或数据文件</p>
+          <p className="text-[12px] text-brand-ink/80">支持 Excel、Word、PDF 与截图</p>
+        </div>
+      )}
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -656,7 +721,7 @@ export function DocChat({
                       requestAnimationFrame(() => inputRef.current?.focus());
                     }
                   }}
-                  className="rounded-full border border-line2 bg-card px-3 py-1 text-[13px] text-foreground/80 transition-colors hover:border-foreground/25 hover:text-foreground disabled:opacity-50"
+                  className="rounded-full border border-line2 bg-card px-3 py-1.5 text-[13px] text-foreground/80 transition-colors hover:border-foreground/25 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                 >
                   {s.label}
                 </button>
@@ -731,31 +796,33 @@ export function DocChat({
                     <button
                       type="button"
                       onClick={() => toggleRole(i)}
+                      aria-pressed={isTpl}
                       title={isTpl ? "当前作为「要填的模板」，点此改为数据文件" : "当前作为「数据文件」，点此设为要填的模板"}
                       className={cn(
-                        "shrink-0 rounded-full px-1.5 py-0 text-[10.5px] font-medium transition-colors",
-                        isTpl ? "bg-brand text-white" : "bg-card text-muted-foreground hover:text-foreground",
+                        "inline-flex min-h-6 shrink-0 items-center rounded-full px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        isTpl ? "bg-brand text-brand-foreground" : "bg-card text-muted-foreground hover:text-foreground",
                       )}
                     >
                       {isTpl ? "模板" : "数据"}
                     </button>
                   ) : (
-                    <Paperclip className="size-3 shrink-0 text-muted-foreground" />
+                    <Paperclip className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <span className="truncate">{a.name}</span>
                   <button
                     type="button"
+                    aria-label={`移除附件 ${a.name}`}
                     onClick={() => setAttachments((list) => list.filter((_, j) => j !== i))}
-                    className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <X className="size-3" />
+                    <X className="size-3.5" />
                   </button>
                 </span>
               );
             })}
           </div>
         )}
-        <div className="flex items-end gap-1.5 rounded-2xl border border-line2 bg-card px-2.5 py-1.5 shadow-e1 focus-within:border-foreground/25">
+        <div className="flex items-end gap-1.5 rounded-2xl bg-card px-2.5 py-1.5 shadow-e1 ring-1 ring-line2 transition-[box-shadow,ring-color] focus-within:ring-foreground/25">
           <input
             ref={fileRef}
             type="file"

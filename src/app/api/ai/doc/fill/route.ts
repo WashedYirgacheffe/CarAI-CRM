@@ -31,8 +31,9 @@ const RULES = `
 
 ## 输出格式（极其重要，违反则无法执行）
 只输出若干行，每行一个 JSON 对象。不要任何解释文字，不要代码块，不要编号。可用的行：
-{"w":"B4","v":"ROBE MEDICAL GMBH\\nINDUSTRIESTR. 14, MUNICH, GERMANY","l":"Consignee"}   ← 写一个格子（l 是这格的标签，简短）
-{"table":{"start":11,"sample":2}}                                                     ← 模板里有多行货物明细时，先声明明细区
+{"reset":true}                                                                        ← 仅当用户指出上一轮改错/要求回到原模板重来时，在第一行输出
+{"w":"B4","v":"ROBE MEDICAL GMBH\\nINDUSTRIESTR. 14, MUNICH, GERMANY","l":"Consignee"} ← 写一个格子（l 是这格的标签，简短）
+{"table":{"start":11,"sample":2}}                                                     ← 单行明细表（1行=1条货物）需要整体重写时才用
 {"item":{"B":"50 PCS/CTN","C":"BC68001-B","D":"AIR COMPRESSOR NEBULIZER","G":"50","H":"26.5"}}  ← 每条货物一行
 {"miss":"Manufacturer","ref":"B7"}                                                    ← 数据里找不到、留空的格子
 {"say":"中文一两句总结"}                                                               ← 最后一行
@@ -40,27 +41,64 @@ const RULES = `
 ## 规则
 1. "w" 必须是下方模板清单里出现过的坐标：Excel 如 B4（合并区只写左上角）；Word 段落如 p:3，表格格子如 t:0:r:1:c:2。
 2. 标签格本身不要改，值写进标签右边或下面那个 <空> 格子（看版式判断）。若标签和填写位在同一格（如 "Date: ______"、"Shipper:" 右边没有空格子），就把整格写成「原标签 + 值」，例如 {"w":"A5","v":"Date: 2026-12-01"}。
-3. 明细：Excel 的 start = 第一条明细所在行号，sample = 模板预留的明细样本行数（表头下面到合计/备注行之前那几行）；item 的键用列字母。Word 额外给 "t":表格序号，start / sample 是表格内的行序号（0 起），item 的键用列序号 "0"、"1"…。货物比样本行多时系统会自动插行、下面内容整体下移——你写明细下方的格子时仍用模板原坐标，不要自己加偏移。
-4. 按模板从上到下的顺序，想好一格就立刻输出一行，不要憋到最后。
-5. 找不到的数据：留空并输出 miss 行。不要编造，不要写 N/A / TBA。
-6. 标了 [公式] 的格子（合计、金额等）不要写，系统打开时会自动重算。
-7. **模板常常是「上一票的旧单据」**（格子里留着旧客户、旧单号、旧货物）：标签旁边的旧值一律用新数据覆盖（同样用 w 写进那一格）；旧明细用 table + item 整体覆盖。上一票专属、但新数据里找不到的内容（单号、日期、客户、柜号、金额等），输出 {"w":"那一格","v":""} 清空并加一行 miss；公司自己的固定信息（抬头、地址、银行账户、业务员联系方式、条款）保持不动、不要输出。
-8. 最后一行 say：说清填了多少格、几条明细、用了哪些默认值、还缺什么（告诉用户直接打字补充即可，不要让用户去选什么）。
+3. **区分「全量换血」与「原地微调」（极重要）**：
+   - **有新数据 B（用户上传了新数据文件 / 提供了新订单或新客户资料）**：把旧模板里的旧客户、旧单号、旧货物用新数据覆盖；上一票专属但新数据没有的项输出 {"w":"坐标","v":""} 清空并输出 miss。
+   - **原地微调（用户未提供新数据文件，只在旧模板上口头要求修改某几项）**：**严禁清空用户没提要改的旧客户、旧单号、旧品名、旧单价、旧港口、旧条款！** 只输出用户明确要求修改或删除的格子。
+   - **绝不把卖方/我方公司信息填进买方（To / Consignee / Buyer）栏！**
+4. **多行合并产品块 vs 单行明细表**：
+   - 如果模板里 **1 条产品占 1 行**：用 table + item 整体重写；超出样本行时系统自动插行，下方格子仍用原坐标。
+   - 如果模板里 **1 条产品占多行（例如品名行 + 规格/UDI 子行，或右侧 Qty/Amount/N.W./G.W. 纵向合并跨多行）**：**不要用 table + item！** 直接用 {"w":"坐标","v":"新值"} 修改要保留产品的对应格子（例如只改数量为 "1500"），并用 {"w":"坐标","v":""} 把要删除的产品块所占用的**每一行、每一个非公式格子（含品名、UDI 子行、数量、单价、体积、毛净重、唛头）全部清空**。
+5. **纠错重来**：如果用户说「上一轮不对 / 改错了 / 保留原模板里的第一项产品」，先在第一行输出 {"reset":true} 丢弃上一轮错误改动，然后直接以原模板内容为准输出正确修改！
+6. 按模板从上到下的顺序，想好一格就立刻输出一行，不要憋到最后。
+7. 找不到的数据：留空并输出 miss 行。不要编造，不要写 N/A / TBA。
+8. 标了 [公式] 的格子（合计、金额等）不要写，系统打开时会自动重算。
+9. 最后一行 say：说清实际改了哪些格、还缺什么（直接打字补充即可，不要让用户去选什么）。
 
 ## 填写原则
 - 忠实保真：公司名、地址、品名型号、港口、提单号、柜号、金额、数量、重量照抄原文，一字不改。
 - 语言跟随模板：英文单证用英文（大写），中文模板用中文。
 - 日期跟随模板里已有的写法（如 16-Nov-26、2026-11-16、NOV.16,2026），没有示例就用 YYYY-MM-DD。
 - 数字不带千分位和币种符号（模板格子本身写着币种的除外）。
-- 合理默认：原产地 CHINA；没有唛头写 N/M；包装单位 CARTONS。用了默认值在 say 里点明。
-`.trim();
+- 合理默认：原产地 CHINA；没有唛头写 N/M；包装单位 CARTONS（原地微调时若模板已有值则保持原值）。`.trim();
+
+/** 忽略仅含默认卖方/当天日期的空草稿，避免把公司自己的卖方信息误当成新买方数据 */
+const DEFAULT_ONLY_KEYS = new Set<string>([
+  "sellerName",
+  "sellerNameCn",
+  "sellerAddress",
+  "sellerTel",
+  "sellerEmail",
+  "sellerWebsite",
+  "sellerSalesContact",
+  "sellerLogoUrl",
+  "sellerStampUrl",
+  "sellerSignatureUrl",
+  "signer",
+  "date",
+  "currency",
+  "origin",
+  "packageUnit",
+  "marks",
+]);
 
 function compactDoc(d: DocData) {
   const o: Record<string, unknown> = {};
-  for (const k of FIELD_KEYS) if (d[k]) o[k] = d[k];
-  if (d.items.length) o.items = d.items;
-  if (d.charges.length) o.charges = d.charges;
-  return Object.keys(o).length ? JSON.stringify(o) : "";
+  let hasBusiness = false;
+  for (const k of FIELD_KEYS) {
+    if (!d[k]) continue;
+    if (k.startsWith("seller") || k === "signer") continue; // 绝不把卖方固定信息当客户数据喂给填表 AI
+    if (!DEFAULT_ONLY_KEYS.has(k)) hasBusiness = true;
+    o[k] = d[k];
+  }
+  if (d.items.length) {
+    o.items = d.items;
+    hasBusiness = true;
+  }
+  if (d.charges.length) {
+    o.charges = d.charges;
+    hasBusiness = true;
+  }
+  return hasBusiness ? JSON.stringify(o) : "";
 }
 
 function priorText(prior: FillPrior | null) {
@@ -186,13 +224,22 @@ export async function POST(request: Request) {
         if (order) sources.push(`--- 数据：CRM 订单 ${order.no} ---\n${JSON.stringify(order.data)}`);
 
         const priorBlock = priorText(prior);
+        const today = new Intl.DateTimeFormat("en-CA", {
+          timeZone: user.timezone || "Asia/Shanghai",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date());
         const userText = [
+          `## 今天日期\n${today}`,
           `## 用户要求\n${message || "把数据填进模板，生成最终文件。"}`,
           `## 模板 A：${template.name}\n${xlsx ? describeXlsxForAi(xlsx.model) : describeDocxForAi(docx!)}`,
           priorBlock
-            ? `## 上一版已填内容（用户在此基础上要求修改）\n${priorBlock}\n这一轮只输出需要新增或修改的格子；如果要改明细，就重新输出完整的 table 行和全部 item 行。`
+            ? `## 上一版已填内容（用户在此基础上要求修改）\n${priorBlock}\n若只是追加微调，只输出需要新增或修改的格子；若用户指出上一版改错了或要保留原模板里的某项内容，请先输出 {"reset":true} 回到原模板，再输出正确修改。`
             : "",
-          sources.length ? `## 数据 B\n${sources.join("\n\n")}` : "## 数据 B\n（用户没有另外提供数据，只能用上面的要求和对话里的信息；找不到的全部输出 miss）",
+          sources.length
+            ? `## 数据 B（全量换血模式：按下方数据覆盖模板中的旧客户/旧单号/旧货物）\n${sources.join("\n\n")}`
+            : "## 模式：原地微调（用户未上传新数据文件）\n请严格保留原模板中用户未要求修改的旧买方、旧单号、旧品名、旧单价、旧港口与条款，严禁擅自清空！只修改或删除用户明确提到的项。",
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -208,6 +255,7 @@ export async function POST(request: Request) {
         const items: FillItem[] = [];
         const missing: FillMissing[] = [];
         let table: FillTable | null = null;
+        let resetPrior = false;
         let summary = "";
         let pending = "";
         let started = false;
@@ -222,6 +270,14 @@ export async function POST(request: Request) {
               emit({ t: "status", text: "正在呼叫小弟填写" });
             }
             switch (line.kind) {
+              case "reset":
+                resetPrior = true;
+                writes.length = 0;
+                items.length = 0;
+                missing.length = 0;
+                table = null;
+                emit({ t: "reset" });
+                break;
               case "write":
                 writes.push(line.write);
                 emit({ t: "write", ref: line.write.ref, v: line.write.v, ...(line.write.label ? { label: line.write.label } : {}) });
@@ -271,7 +327,7 @@ export async function POST(request: Request) {
           return;
         }
 
-        const merged = mergeFill(prior, { writes, table, items });
+        const merged = mergeFill(prior, { writes, table, items, reset: resetPrior });
         if (missing.length) emit({ t: "missing", items: missing });
         if (summary) emit({ t: "text", text: summary });
 

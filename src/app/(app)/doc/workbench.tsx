@@ -582,20 +582,44 @@ export function Workbench({
     <div className="-mx-3 -mt-3 -mb-4 flex h-[calc(100svh-6.75rem-1px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-[26rem] flex-col overflow-hidden surface rounded-none shadow-none md:m-0 md:h-[calc(100svh-6.5rem)] md:min-h-[34rem] md:rounded-2xl lg:flex-row md:shadow-[var(--card-shadow)]">
       {/* 窄屏：编辑 / 预览 切换 */}
       <div className="flex shrink-0 items-center gap-1 border-b border-line px-3 py-2 lg:hidden">
-        {(["edit", "preview"] as const).map((v) => (
-          <button
-            key={v}
-            type="button"
-            onClick={() => setView(v)}
-            className={cn("rounded-lg px-3 py-1.5 text-sm", view === v ? "bg-accent font-medium text-accent-foreground" : "text-foreground/70")}
-          >
-            {v === "edit" ? "编辑" : "预览"}
-          </button>
-        ))}
-        {!!missing.length && (
-          <button type="button" onClick={() => jump(missing[0])} className="ml-auto text-xs text-amber-700">
-            还缺 {missing.length} 项
-          </button>
+        <div className="flex items-center gap-1" role="tablist" aria-label="视图切换">
+          {(["edit", "preview"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              role="tab"
+              aria-selected={view === v}
+              onClick={() => setView(v)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                view === v ? "bg-accent font-medium text-accent-foreground" : "text-foreground/70 hover:bg-muted",
+              )}
+            >
+              {v === "edit" ? "编辑" : fill ? "直填预览" : "预览"}
+              {v === "preview" && fill?.file && <span className="size-1.5 rounded-full bg-ok" aria-hidden />}
+            </button>
+          ))}
+        </div>
+        {fill ? (
+          fill.missing.length > 0 && view === "edit" && (
+            <button
+              type="button"
+              onClick={() => setView("preview")}
+              className="ml-auto text-xs font-medium text-warn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              待补 {fill.missing.length} 项
+            </button>
+          )
+        ) : (
+          !!missing.length && view === "edit" && (
+            <button
+              type="button"
+              onClick={() => jump(missing[0])}
+              className="ml-auto text-xs font-medium text-warn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              还缺 {missing.length} 项
+            </button>
+          )
         )}
       </div>
 
@@ -620,7 +644,7 @@ export function Workbench({
               aria-selected={mode === k}
               onClick={() => setMode(k)}
               className={cn(
-                "rounded-lg px-3 py-1.5 text-[13px] transition-colors",
+                "rounded-lg px-3 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 mode === k ? "bg-accent font-medium text-accent-foreground" : "text-foreground/70 hover:bg-muted",
               )}
             >
@@ -630,7 +654,7 @@ export function Workbench({
           <button
             type="button"
             onClick={() => setTemplateDialogOpen(true)}
-            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title="上传和管理公司原版 Excel / Word 模板"
           >
             <Upload className="size-3.5" />
@@ -702,7 +726,7 @@ export function Workbench({
             {type && (
               <Popover open={missOpen} onOpenChange={setMissOpen}>
                 <PopoverTrigger asChild>
-                  <Button size="sm" variant="ghost" className={cn(missing.length ? "text-amber-700" : "text-ok")}>
+                  <Button size="sm" variant="ghost" className={cn(missing.length ? "text-warn" : "text-ok")}>
                     {missing.length ? `还缺 ${missing.length} 项` : "必填已齐"}
                   </Button>
                 </PopoverTrigger>
@@ -824,7 +848,7 @@ export function Workbench({
             <Button size="sm" variant="outline" disabled={!type || saving} onClick={() => void save()}>
               保存
             </Button>
-            <Button size="sm" disabled={!type} onClick={() => void print()}>
+            <Button size="sm" disabled={!type} aria-label="打印 / PDF" onClick={() => void print()}>
               <Printer /> <span className="max-sm:hidden">打印 / PDF</span>
             </Button>
           </div>
@@ -862,7 +886,7 @@ export function Workbench({
             <div className="flex shrink-0 items-center gap-1.5">
               {officePdfEnabled && (
                 <Button size="xs" variant={tplPreviewUrl ? "brand" : "outline"} disabled={tplPreviewLoading || !!exporting} onClick={() => void toggleTplPreview()}>
-                  {tplPreviewLoading ? <LoaderCircle className="size-3 animate-spin" /> : <FileText className="size-3" />}
+                  {tplPreviewLoading ? <LoaderCircle className="size-3" /> : <FileText className="size-3" />}
                   {tplPreviewUrl ? "退出原版预览" : "原版预览"}
                 </Button>
               )}
@@ -909,7 +933,7 @@ export function Workbench({
             />
           ) : aiState.busy ? (
             <div className="flex h-full flex-col items-center justify-center gap-2.5 text-center text-[13px] text-muted-foreground">
-              <LoaderCircle className="size-6 animate-spin text-brand" />
+              <LoaderCircle className="size-6 text-brand" />
               <span>{aiState.status || "车车AI 正在分析资料…"}</span>
             </div>
           ) : (

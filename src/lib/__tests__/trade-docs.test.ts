@@ -122,5 +122,9 @@ describe("trade-docs direct fill helpers & reducer", () => {
     assert.equal(st2!.run, 2);
     assert.equal(st2!.base.writes["B4"], "ACME CORP");
     assert.equal(st2!.tasks.length, 0);
+    // Reset event discards prior bad edits back to original template
+    const st3 = fillReducer(st2, { type: "event", e: { t: "reset" } });
+    assert.deepEqual(st3!.base.writes, {});
+    assert.equal(st3!.writes.length, 0);
   });
 });

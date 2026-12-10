@@ -80,6 +80,17 @@ export function fillReducer(s: FillState | null, a: FillAction): FillState | nul
       return { ...s, statusText: e.text, phase: s.phase === "reading" && /填写/.test(e.text) ? "filling" : /生成文件/.test(e.text) ? "rendering" : s.phase };
     case "model":
       return { ...s, model: e.model, template: e.template };
+    case "reset":
+      return {
+        ...s,
+        base: { writes: {}, table: null, items: [] },
+        writes: [],
+        table: null,
+        items: [],
+        tasks: [],
+        tableInRun: false,
+        missing: [],
+      };
     case "write": {
       const writes = [...s.writes.filter((w) => w.ref !== e.ref), { ref: e.ref, v: e.v, ...(e.label ? { label: e.label } : {}) }];
       return {

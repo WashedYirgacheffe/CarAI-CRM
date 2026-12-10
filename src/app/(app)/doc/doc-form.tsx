@@ -37,9 +37,10 @@ export function Chip({ on, onClick, children, title }: { on?: boolean; onClick: 
     <button
       type="button"
       title={title}
+      aria-pressed={!!on}
       onClick={onClick}
       className={cn(
-        "max-w-full truncate rounded-full border px-2.5 py-[3px] text-[12px] leading-5 transition-colors",
+        "max-w-full truncate rounded-full border px-2.5 py-[3px] text-[12px] leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         on ? "border-brand bg-brand-soft font-medium text-brand" : "border-line2 bg-card text-muted-foreground hover:border-foreground/25 hover:text-foreground",
       )}
     >
@@ -506,10 +507,10 @@ export function DocForm({
           type="button"
           aria-expanded={!closed}
           onClick={() => setCollapsed((c) => ({ ...c, [title]: { closed: !closed, at: Date.now() } }))}
-          className="flex w-full items-center gap-2 text-left text-[13px] font-medium"
+          className="flex w-full items-center gap-2 rounded-md text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {title}
-          {!!count && <span className="rounded-full bg-amber-100 px-1.5 text-[11px] font-normal text-amber-700 tabular-nums">缺 {count}</span>}
+          {!!count && <span className="rounded-full bg-warn-soft px-1.5 text-[11px] font-normal text-warn tabular-nums">缺 {count}</span>}
           <ChevronDown className={cn("ml-auto size-4 text-muted-foreground transition-transform", closed && "-rotate-90")} />
         </button>
         {!closed && <div className="mt-2.5 space-y-3">{body}</div>}
@@ -521,7 +522,12 @@ export function DocForm({
     <div ref={root} className="px-4 pb-6">
       <div className="sticky top-0 z-10 -mx-4 space-y-2 border-b border-line bg-card/95 px-4 pt-3 pb-3 backdrop-blur">
         <SourcePicker onApply={onApply} />
-        <button type="button" onClick={() => setRulesOpen((v) => !v)} className="flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground">
+        <button
+          type="button"
+          aria-expanded={rulesOpen}
+          onClick={() => setRulesOpen((v) => !v)}
+          className="flex items-center gap-1 rounded-md text-[12px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           <ChevronDown className={cn("size-3.5 transition-transform", !rulesOpen && "-rotate-90")} />
           {t.name}版式要点（1:1 对标公司样板）
         </button>
@@ -552,7 +558,12 @@ export function DocForm({
               <div key={k} className="space-y-1">
                 <label htmlFor={`f-${k}`} className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
                   {meta.label}
-                  {req(k) && <span className={cn("size-1.5 rounded-full", missing.has(k) ? "bg-amber-500" : "bg-ok")} />}
+                  {req(k) && (
+                    <>
+                      <span aria-hidden className={cn("size-1.5 rounded-full", missing.has(k) ? "bg-warn" : "bg-ok")} />
+                      <span className="sr-only">{missing.has(k) ? "（必填，尚未填写）" : "（必填，已填）"}</span>
+                    </>
+                  )}
                 </label>
                 <FieldInput id={`f-${k}`} meta={meta} value={data[k] ?? ""} onChange={(v) => onSet(k, v)} placeholder={autoHint(k)} upper={!KEEP_CASE.has(k)} />
                 {meta.hint && <p className="text-[11px] leading-snug text-muted-foreground/80">{meta.hint}</p>}

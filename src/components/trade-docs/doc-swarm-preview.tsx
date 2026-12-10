@@ -145,8 +145,8 @@ export function DocSwarmPreview({
       </div>
       <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-20" />
       {aiBusy && (
-        <div className="pointer-events-none sticky top-3 z-30 mx-auto -mt-2 flex w-fit items-center gap-2 rounded-full border border-line bg-card/95 px-3.5 py-1.5 text-[12.5px] font-medium text-foreground shadow-md backdrop-blur">
-          <LoaderCircle className="size-3.5 animate-spin text-brand" />
+        <div className="pointer-events-none sticky top-3 z-30 mx-auto -mt-2 flex w-fit items-center gap-2 rounded-full bg-card/95 px-3.5 py-1.5 text-[12.5px] font-medium text-foreground shadow-e2 backdrop-blur">
+          <LoaderCircle className="size-3.5 text-brand" />
           <span>{aiStatus || "正在分析资料…"}</span>
         </div>
       )}

@@ -92,6 +92,7 @@ export type FillPrior = { writes: FillWrite[]; table?: FillTable | null; items?:
 export type FillEvent =
   | { t: "status"; text: string }
   | { t: "model"; model: FillModel; template: FillTemplateRef }
+  | { t: "reset" }
   | { t: "write"; ref: string; v: string; label?: string }
   | { t: "table"; table: FillTable }
   | { t: "item"; idx: number; cells: FillItem }

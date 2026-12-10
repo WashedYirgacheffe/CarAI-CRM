@@ -151,9 +151,10 @@ function TemplateMappingEditor({
       <div className="flex flex-wrap items-center gap-2">
         <Input value={draftName} onChange={(e) => setDraftName(e.target.value)} className="h-8 max-w-xs text-[13px] font-medium" />
         <select
+          aria-label="适用单据类型"
           value={draftType}
           onChange={(e) => setDraftType(e.target.value as DocType | "multi")}
-          className="h-8 rounded-lg border border-line2 bg-card px-2 text-[12.5px]"
+          className="h-8 rounded-lg border border-line2 bg-card px-2 text-[12.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {DOC_TYPE_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -162,7 +163,12 @@ function TemplateMappingEditor({
           ))}
         </select>
         {active.fileFormat === "xlsx" && active.sheets.length > 1 && (
-          <select value={draftSheet} onChange={(e) => setDraftSheet(e.target.value)} className="h-8 rounded-lg border border-line2 bg-card px-2 text-[12.5px]">
+          <select
+            aria-label="适用工作表"
+            value={draftSheet}
+            onChange={(e) => setDraftSheet(e.target.value)}
+            className="h-8 rounded-lg border border-line2 bg-card px-2 text-[12.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             <option value="">全部工作表（多表整套）</option>
             {active.sheets.map((s) => (
               <option key={s.name} value={s.name}>

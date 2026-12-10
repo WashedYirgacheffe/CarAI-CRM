@@ -386,6 +386,7 @@ export function startSwarmEngine(opts: SwarmControllerOptions): () => void {
         a.lastShape = a.shape;
       }
       const [hx, hy] = HOT[a.shape];
+      a.el.style.willChange = a.active ? "transform" : "auto";
       a.el.style.transform = `translate(${a.x.toFixed(1)}px,${a.y.toFixed(1)}px)`;
       a.el.style.opacity = String(a.opacity);
       a.svg.style.transform = `translate(${-hx}px,${-hy}px) rotate(${(a.shape === "arrow" ? a.angle : 0).toFixed(1)}deg) scale(${(1 - a.press * 0.14).toFixed(3)})`;
@@ -554,7 +555,7 @@ export const SWARM_CSS = `
 @keyframes swf-in{from{opacity:0;filter:blur(2px)}to{opacity:1;filter:none}}
 .swf-miss{outline:1.5px dashed #f59e0b;outline-offset:-2px;background:#fffbeb !important}
 .swf-miss-tag{position:absolute;right:2px;top:2px;font-size:10px;line-height:1;padding:2px 4px;border-radius:4px;background:#f59e0b;color:#fff}
-.swf-cursor{position:absolute;left:0;top:0;will-change:transform;transition:opacity .35s ease}
+.swf-cursor{position:absolute;left:0;top:0;transition:opacity .35s ease}
 .swf-cursor svg{position:absolute;overflow:visible;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.28))}
 .swf-tag{position:absolute;left:14px;top:17px;padding:2px 6px;border-radius:999px 999px 999px 4px;color:#fff;font:600 11px/1.25 -apple-system,"PingFang SC",sans-serif;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.18)}
 .swf-sel{position:absolute;left:0;top:0;border:1.5px solid var(--ag);border-radius:2px;opacity:0;transition:opacity .16s ease;box-shadow:0 0 0 3px color-mix(in srgb,var(--ag) 14%,transparent);background:color-mix(in srgb,var(--ag) 6%,transparent)}

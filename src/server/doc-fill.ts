@@ -342,7 +342,10 @@ export function describeXlsxForAi(model: FillSheetModel): string {
   const byKey = new Map(model.cells.map((c) => [`${c.r}:${c.c}`, c]));
   const mergeAt = new Map(model.merges.map((m) => [`${m.r1}:${m.c1}`, m]));
   const inMergeNotAnchor = (r: number, c: number) => model.merges.some((m) => r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2 && !(r === m.r1 && c === m.c1));
-  const hasText = (r: number, c: number) => !!byKey.get(`${r}:${c}`)?.v;
+  const hasText = (r: number, c: number) => {
+    const a = anchorOf(model.merges, r, c);
+    return !!byKey.get(`${a.r}:${a.c}`)?.v;
+  };
   const lines: string[] = [];
   const nR = model.rows.length;
   const nC = model.cols.length;
@@ -702,11 +705,14 @@ export async function applyXlsxFill(
   }
 
   // ② 普通格子：合并区写左上角；样本行之后的行按插行数下移
+  const itemRowEnd = table && items.length ? table.start + Math.max(table.sample, items.length) : -1;
   for (const w of writes) {
     const p = parseRef(w.ref);
     if (!p) continue;
     const a = anchorOf(merges, p.r, p.c);
     const r = shiftedRow(a.r, table, items.length);
+    // 防反杀：如果本轮用 table+items 写了明细，严禁历史残留的空字符串把刚写好的明细格擦掉
+    if (itemRowEnd > 0 && w.v === "" && r >= table!.start && r < itemRowEnd) continue;
     const ref = `${colLetter(a.c)}${r}`;
     const asNum = w.num ?? looksNumeric(w.v);
     xml = setInSheet(xml, r, ref, w.v, asNum);
@@ -935,6 +941,7 @@ export async function applyDocxFill(buf: Buffer, writes: FillWrite[], table: Fil
 // ─────────────────────────────── 6. 解析 AI 逐行指令 ───────────────────────────────
 
 export type FillLine =
+  | { kind: "reset" }
   | { kind: "write"; write: FillWrite }
   | { kind: "table"; table: FillTable }
   | { kind: "item"; item: FillItem }
@@ -952,6 +959,7 @@ export function parseFillLine(line: string, format: "xlsx" | "docx"): FillLine |
     return null;
   }
   const str = (v: unknown) => (v == null ? "" : typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+  if (o.reset === true) return { kind: "reset" };
   if (typeof o.w === "string") {
     const ref = o.w.trim();
     const ok = format === "xlsx" ? !!parseRef(ref) : isDocxRef(ref);
@@ -986,18 +994,36 @@ export function parseFillLine(line: string, format: "xlsx" | "docx"): FillLine |
   return null;
 }
 
-/** 合并上一版和这一轮：同一格子以新的为准；本轮给了明细就整体替换 */
+function refInTableSample(ref: string, table: FillTable): boolean {
+  if (table.table !== undefined) {
+    const cm = DOCX_CELL_RE.exec(ref);
+    if (!cm) return false;
+    const ti = Number(cm[1]);
+    const ri = Number(cm[2]);
+    return ti === table.table && ri >= table.start && ri < table.start + table.sample;
+  }
+  const p = parseRef(ref);
+  return !!p && p.r >= table.start && p.r < table.start + table.sample;
+}
+
+/** 合并上一版和这一轮：支持 reset 重置；同一格子以新的为准；本轮重写明细时自动剔除落在明细区内的历史清空指令 */
 export function mergeFill(
   prior: { writes: FillWrite[]; table?: FillTable | null; items?: FillItem[] } | null,
-  next: { writes: FillWrite[]; table: FillTable | null; items: FillItem[] },
+  next: { writes: FillWrite[]; table: FillTable | null; items: FillItem[]; reset?: boolean },
 ) {
-  const map = new Map<string, FillWrite>();
-  for (const w of prior?.writes ?? []) map.set(w.ref, w);
-  for (const w of next.writes) map.set(w.ref, w);
+  const base = next.reset ? null : prior;
   const useNextItems = next.items.length > 0 || !!next.table;
+  const table = useNextItems ? next.table : (base?.table ?? null);
+  const items = useNextItems ? next.items : (base?.items ?? []);
+  const map = new Map<string, FillWrite>();
+  for (const w of base?.writes ?? []) {
+    if (useNextItems && table && items.length > 0 && refInTableSample(w.ref, table)) continue;
+    map.set(w.ref, w);
+  }
+  for (const w of next.writes) map.set(w.ref, w);
   return {
     writes: [...map.values()],
-    table: useNextItems ? next.table : (prior?.table ?? null),
-    items: useNextItems ? next.items : (prior?.items ?? []),
+    table,
+    items,
   };
 }
