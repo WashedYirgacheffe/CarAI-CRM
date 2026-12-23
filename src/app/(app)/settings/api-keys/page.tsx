@@ -13,17 +13,25 @@ function isTokenExpired(expiresAt: Date | null): boolean {
 
 export default async function ApiKeysPage() {
   const user = await requireUser();
-  const isAdmin = user.isOwner || can(user, "settings.company");
+  const canToggleCli = user.isOwner || can(user, "settings.company");
+  const canManageAll = canToggleCli || can(user, "settings.org");
   const db = tenantDb(user.tenantId);
 
-  const [tenant, tokens, h] = await Promise.all([
+  const [tenant, tokens, activeMembers, h] = await Promise.all([
     prisma.tenant.findUniqueOrThrow({ where: { id: user.tenantId }, select: { cliEnabled: true } }),
     db.apiToken.findMany({
-      where: isAdmin ? {} : { userId: user.id },
+      where: canManageAll ? {} : { userId: user.id },
       orderBy: { createdAt: "desc" },
       take: 100,
-      include: { user: { select: { name: true, email: true } } },
+      include: { user: { select: { name: true, email: true, role: { select: { name: true, dataScope: true } } } } },
     }),
+    canManageAll
+      ? db.user.findMany({
+          where: { status: "ACTIVE" },
+          orderBy: [{ isOwner: "desc" }, { createdAt: "asc" }],
+          select: { id: true, name: true, email: true, isOwner: true, role: { select: { name: true, dataScope: true } } },
+        })
+      : [],
     headers(),
   ]);
 
@@ -31,24 +39,49 @@ export default async function ApiKeysPage() {
   const host = h.get("x-forwarded-host") || h.get("host") || "crm.caraicrm.com";
   const baseUrl = process.env.APP_URL?.replace(/\/+$/, "") || `${proto}://${host}`;
 
+  const assignableMembers = canManageAll
+    ? activeMembers
+        .filter((m) => !m.isOwner || user.isOwner)
+        .map((m) => ({
+          id: m.id,
+          name: m.name,
+          email: m.email,
+          roleName: m.role.name,
+          dataScope: m.role.dataScope,
+          isOwner: m.isOwner,
+        }))
+    : [
+        {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          roleName: user.roleName,
+          dataScope: user.dataScope,
+          isOwner: user.isOwner,
+        },
+      ];
+
   return (
     <>
       <PageHeader
         title="CLI 与外部 Agent 接入"
-        description="使用 carcrm 命令行工具接入 WorkBuddy、Claude Code、Codex、GPT 等外部 AI Agent；外发消息与删除操作强制二次确认"
+        description="复制一句话提示词发给 WorkBuddy、OpenClaw、Claude Code、Codex、GPT 等 AI 助手，即可自动安装并连接 carcrm；外发消息与删除操作强制二次确认"
       />
       <ApiKeysClient
         baseUrl={baseUrl}
         cliEnabled={tenant.cliEnabled}
-        isAdmin={isAdmin}
+        canToggleCli={canToggleCli}
+        canManageAll={canManageAll}
         currentUserId={user.id}
         tz={user.timezone}
+        assignableMembers={assignableMembers}
         tokens={tokens.map((t) => ({
           id: t.id,
           name: t.name,
           prefix: t.prefix,
           ownerId: t.userId,
           ownerName: t.user.name,
+          ownerRoleName: t.user.role.name,
           readonly: t.scopes.length > 0,
           allowOutward: t.allowOutward,
           allowDelete: t.allowDelete,

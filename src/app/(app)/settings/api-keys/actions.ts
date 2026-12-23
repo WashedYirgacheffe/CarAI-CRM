@@ -28,7 +28,21 @@ const createSchema = z.object({
   expiresDays: z.coerce.number().int().min(0).max(3650).default(90),
   allowOutward: z.boolean().default(true),
   allowDelete: z.boolean().default(false),
+  targetUserId: z.string().trim().optional(),
 });
+
+export type CreatedApiTokenPayload = {
+  rawToken: string;
+  tokenName: string;
+  memberId: string;
+  memberName: string;
+  memberEmail: string;
+  roleName: string;
+  dataScope: string;
+  readonly: boolean;
+  allowOutward: boolean;
+  allowDelete: boolean;
+};
 
 export async function createApiTokenAction(input: {
   name: string;
@@ -36,7 +50,8 @@ export async function createApiTokenAction(input: {
   expiresDays: number;
   allowOutward: boolean;
   allowDelete: boolean;
-}): Promise<ActionState & { rawToken?: string; tokenName?: string }> {
+  targetUserId?: string;
+}): Promise<ActionState & Partial<CreatedApiTokenPayload>> {
   const user = await requireUser();
   const tenant = await prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { cliEnabled: true } });
   if (!tenant?.cliEnabled) return { ok: false, message: "企业管理员已关闭 CLI / 外部 Agent 接入功能" };
@@ -46,11 +61,40 @@ export async function createApiTokenAction(input: {
     return { ok: false, message: parsed.error.issues[0]?.message ?? "参数不正确" };
   }
   const d = parsed.data;
+
+  // 默认给自己签发；管理员（主账号 / 成员管理 / 企业设置权限）可为已分配好角色的任意在用成员签发
+  let targetUserId = user.id;
+  let targetName = user.name;
+  let targetEmail = user.email;
+  let targetRoleName = user.roleName;
+  let targetDataScope: string = user.dataScope;
+
+  if (d.targetUserId && d.targetUserId !== user.id) {
+    const canAssignOthers = user.isOwner || can(user, "settings.org") || can(user, "settings.company");
+    if (!canAssignOthers) {
+      return { ok: false, message: "仅管理员可为其他成员生成 CLI / Agent 访问令牌" };
+    }
+    const target = await tenantDb(user.tenantId).user.findFirst({
+      where: { id: d.targetUserId },
+      include: { role: { select: { name: true, dataScope: true } } },
+    });
+    if (!target) return { ok: false, message: "目标成员不存在" };
+    if (target.status !== "ACTIVE") return { ok: false, message: "该成员账号已停用，无法签发访问令牌" };
+    if (target.isOwner && !user.isOwner) {
+      return { ok: false, message: "只有主账号本人可为主账号生成访问令牌" };
+    }
+    targetUserId = target.id;
+    targetName = target.name;
+    targetEmail = target.email;
+    targetRoleName = target.role.name;
+    targetDataScope = target.role.dataScope;
+  }
+
   const activeCount = await prisma.apiToken.count({
-    where: { tenantId: user.tenantId, userId: user.id, revokedAt: null },
+    where: { tenantId: user.tenantId, userId: targetUserId, revokedAt: null },
   });
   if (activeCount >= 20) {
-    return { ok: false, message: "每个账号最多保留 20 个有效令牌，请先吊销不再使用的旧令牌" };
+    return { ok: false, message: `账号「${targetName}」最多保留 20 个有效令牌，请先吊销不再使用的旧令牌` };
   }
 
   const { raw, hash, prefix } = generateApiToken();
@@ -64,7 +108,7 @@ export async function createApiTokenAction(input: {
     data: {
       id: hash,
       tenantId: user.tenantId,
-      userId: user.id,
+      userId: targetUserId,
       name: d.name,
       prefix,
       scopes,
@@ -74,21 +118,39 @@ export async function createApiTokenAction(input: {
     },
   });
 
+  const forOther = targetUserId !== user.id;
   await audit(user, {
     action: "create",
     entity: "settings",
     entityName: `CLI 令牌「${d.name}」`,
-    summary: `创建了 CLI / Agent 访问令牌「${d.name}」（${prefix}…）`,
-    detail: { preset: d.preset, allowOutward, allowDelete, expiresDays: d.expiresDays },
+    summary: forOther
+      ? `为成员「${targetName}（${targetRoleName}）」创建了 CLI / Agent 访问令牌「${d.name}」（${prefix}…）`
+      : `创建了 CLI / Agent 访问令牌「${d.name}」（${prefix}…）`,
+    detail: { targetUserId, targetRoleName, preset: d.preset, allowOutward, allowDelete, expiresDays: d.expiresDays },
   });
 
   revalidatePath("/settings/api-keys");
-  return { ok: true, message: "令牌已创建，请立即复制保存（离开后不再显示明文）", rawToken: raw, tokenName: d.name };
+  revalidatePath("/settings/members");
+  revalidatePath("/settings/roles");
+  return {
+    ok: true,
+    message: forOther ? `已为「${targetName}（${targetRoleName}）」生成访问令牌` : "令牌已创建，可直接复制一句话提示词发给 AI",
+    rawToken: raw,
+    tokenName: d.name,
+    memberId: targetUserId,
+    memberName: targetName,
+    memberEmail: targetEmail,
+    roleName: targetRoleName,
+    dataScope: targetDataScope,
+    readonly: isReadonly,
+    allowOutward,
+    allowDelete,
+  };
 }
 
 export async function revokeApiTokenAction(id: string): Promise<ActionState> {
   const user = await requireUser();
-  const canManageAll = user.isOwner || can(user, "settings.company");
+  const canManageAll = user.isOwner || can(user, "settings.company") || can(user, "settings.org");
   const row = await tenantDb(user.tenantId).apiToken.findFirst({
     where: { id, ...(canManageAll ? {} : { userId: user.id }) },
   });
@@ -119,5 +181,7 @@ export async function toggleTenantCliAction(enabled: boolean): Promise<ActionSta
     summary: enabled ? "开启了企业 CLI / 外部 Agent 接入" : "关闭了企业 CLI / 外部 Agent 接入",
   });
   revalidatePath("/settings/api-keys");
+  revalidatePath("/settings/members");
+  revalidatePath("/settings/roles");
   return { ok: true, message: enabled ? "已开启 CLI 接入" : "已暂停全企业 CLI 接入" };
 }

@@ -1,13 +1,15 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
-import { Lock, Plus, Trash2 } from "@/components/icons";
+import { Bot, Lock, Plus, Trash2 } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { CliPromptDialog, type CliPromptMemberOption } from "@/components/crm/cli-prompt-dialog";
 import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
 import { DATA_SCOPE_OPTIONS, PERMISSION_GROUPS } from "@/lib/permissions";
@@ -21,12 +23,28 @@ export type RoleRow = {
   dataScope: string;
   permissions: string[];
   members: number;
+  activeUsers: { id: string; name: string; email: string; isOwner: boolean }[];
 };
 
 const NEW = "__new__";
 
-export function RoleEditor({ roles }: { roles: RoleRow[] }) {
+export function RoleEditor({
+  roles,
+  baseUrl,
+  cliEnabled,
+  canIssueForMembers,
+  currentUserId,
+  currentUserIsOwner,
+}: {
+  roles: RoleRow[];
+  baseUrl: string;
+  cliEnabled: boolean;
+  canIssueForMembers: boolean;
+  currentUserId: string;
+  currentUserIsOwner: boolean;
+}) {
   const [selectedId, setSelectedId] = useState(roles[0]?.id ?? NEW);
+  const [promptMember, setPromptMember] = useState<CliPromptMemberOption | null>(null);
   const selected: RoleRow = roles.find((r) => r.id === selectedId) ?? {
     id: "",
     name: "",
@@ -35,41 +53,74 @@ export function RoleEditor({ roles }: { roles: RoleRow[] }) {
     dataScope: "SELF",
     permissions: [],
     members: 0,
+    activeUsers: [],
   };
 
   return (
-    <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
-      <div className="space-y-2">
-        <ul className="surface p-1">
-          {roles.map((r) => (
-            <li key={r.id}>
-              <button
-                type="button"
-                onClick={() => setSelectedId(r.id)}
-                className={cn(
-                  "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm",
-                  r.id === selectedId ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "hover:bg-muted",
-                )}
-              >
-                <span className="flex items-center gap-1.5">
-                  {r.name}
-                  {r.systemKey === "admin" && <Lock className="size-3 text-muted-foreground" />}
-                </span>
-                <span className="text-xs text-muted-foreground tabular-nums">{r.members} 人</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <Button variant="outline" size="sm" className="w-full" onClick={() => setSelectedId(NEW)}>
-          <Plus /> 新建角色
-        </Button>
+    <>
+      <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
+        <div className="space-y-2">
+          <ul className="surface p-1">
+            {roles.map((r) => (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(r.id)}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm",
+                    r.id === selectedId ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "hover:bg-muted",
+                  )}
+                >
+                  <span className="flex items-center gap-1.5">
+                    {r.name}
+                    {r.systemKey === "admin" && <Lock className="size-3 text-muted-foreground" />}
+                  </span>
+                  <span className="text-xs text-muted-foreground tabular-nums">{r.members} 人</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Button variant="outline" size="sm" className="w-full" onClick={() => setSelectedId(NEW)}>
+            <Plus /> 新建角色
+          </Button>
+        </div>
+        <RoleForm
+          key={selectedId}
+          role={selected}
+          canIssueForMembers={canIssueForMembers}
+          currentUserId={currentUserId}
+          currentUserIsOwner={currentUserIsOwner}
+          onPickPromptMember={setPromptMember}
+          onCreated={() => setSelectedId(roles[0]?.id ?? NEW)}
+        />
       </div>
-      <RoleForm key={selectedId} role={selected} onCreated={() => setSelectedId(roles[0]?.id ?? NEW)} />
-    </div>
+
+      <CliPromptDialog
+        open={!!promptMember}
+        onOpenChange={(o) => !o && setPromptMember(null)}
+        baseUrl={baseUrl}
+        cliEnabled={cliEnabled}
+        fixedMember={promptMember}
+      />
+    </>
   );
 }
 
-function RoleForm({ role, onCreated }: { role: RoleRow; onCreated: () => void }) {
+function RoleForm({
+  role,
+  canIssueForMembers,
+  currentUserId,
+  currentUserIsOwner,
+  onPickPromptMember,
+  onCreated,
+}: {
+  role: RoleRow;
+  canIssueForMembers: boolean;
+  currentUserId: string;
+  currentUserIsOwner: boolean;
+  onPickPromptMember: (m: CliPromptMemberOption) => void;
+  onCreated: () => void;
+}) {
   const isNew = !role.id;
   const locked = role.systemKey === "admin";
   const [state, action, pending] = useActionForm(saveRoleAction, isNew ? onCreated : undefined);
@@ -82,6 +133,13 @@ function RoleForm({ role, onCreated }: { role: RoleRow; onCreated: () => void })
       else next.delete(key);
       return next;
     });
+
+  const issuableUsers = role.activeUsers.filter((u) => {
+    if (u.id === currentUserId) return true;
+    if (!canIssueForMembers) return false;
+    if (u.isOwner && !currentUserIsOwner) return false;
+    return true;
+  });
 
   return (
     <form onSubmit={action} className="surface">
@@ -153,6 +211,49 @@ function RoleForm({ role, onCreated }: { role: RoleRow; onCreated: () => void })
           </div>
         </div>
       </fieldset>
+
+      {!isNew && (
+        <div className="border-t bg-muted/20 px-5 py-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-medium">
+              <Bot className="size-4 text-brand" />
+              按「{role.name}」角色生成 AI 一键接入提示词
+            </div>
+            <Link href="/settings/members" className="text-xs text-brand hover:underline">
+              去成员管理分配成员 →
+            </Link>
+          </div>
+          {issuableUsers.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {issuableUsers.map((u) => (
+                <Button
+                  key={u.id}
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() =>
+                    onPickPromptMember({
+                      id: u.id,
+                      name: u.name,
+                      email: u.email,
+                      roleName: role.name,
+                      dataScope: role.dataScope,
+                      isOwner: u.isOwner,
+                    })
+                  }
+                >
+                  <Bot className="size-3.5" />
+                  {u.name} · 复制 AI 接入提示词
+                </Button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              当前角色暂无可签发的在用成员。先在「成员管理」把成员分配为「{role.name}」，即可在这里或成员列表一键复制发给 AI 的接入提示词。
+            </p>
+          )}
+        </div>
+      )}
 
       {!locked && (
         <div className="flex items-center gap-2 border-t p-4">

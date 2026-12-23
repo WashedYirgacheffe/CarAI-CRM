@@ -2,6 +2,63 @@
 
 export const CARCRM_VERSION = "1.0.0";
 
+const DATA_SCOPE_LABEL: Record<string, string> = {
+  ALL: "全公司数据",
+  DEPT_SUB: "本部门及下级数据",
+  DEPT: "本部门数据",
+  SELF: "仅本人数据",
+};
+
+export function formatDataScopeLabel(scope?: string | null): string {
+  return (scope && DATA_SCOPE_LABEL[scope]) || "按角色数据范围";
+}
+
+export function formatTokenPolicyLabel(opts: { readonly?: boolean; allowOutward?: boolean; allowDelete?: boolean }): string {
+  if (opts.readonly) return "仅只读查询与分析（禁止修改、外发与删除）";
+  const parts = ["业务读写"];
+  parts.push(opts.allowOutward ? "允许外发(需二次确认)" : "禁止对外发送");
+  parts.push(opts.allowDelete ? "允许删除(需二次确认)" : "禁止删除数据");
+  return parts.join(" · ");
+}
+
+export type CarcrmAgentPromptInput = {
+  baseUrl: string;
+  token: string;
+  memberName?: string;
+  memberEmail?: string;
+  roleName?: string;
+  dataScope?: string | null;
+  readonly?: boolean;
+  allowOutward?: boolean;
+  allowDelete?: boolean;
+};
+
+/**
+ * 生成“复制一句话给 AI 就能自动安装、登录、学会技能并连接好 carcrm CLI”的标准提示词。
+ * 兼容 WorkBuddy、OpenClaw、Claude Code、Codex、Cursor、Antigravity 等各类外部 AI Agent（macOS / Linux / Windows）。
+ */
+export function buildCarcrmAgentPrompt(input: CarcrmAgentPromptInput): string {
+  const url = input.baseUrl.replace(/\/+$/, "");
+  const identityParts = [
+    input.memberName ? `账号：${input.memberName}${input.memberEmail ? `（${input.memberEmail}）` : ""}` : "",
+    input.roleName ? `角色：${input.roleName}` : "",
+    input.dataScope ? `数据范围：${formatDataScopeLabel(input.dataScope)}` : "",
+    `令牌策略：${formatTokenPolicyLabel(input)}`,
+  ].filter(Boolean);
+
+  return [
+    `请帮我连接「车车外贸 CRM」（${url}）的 carcrm 命令行工具，并按顺序自动完成以下 4 步（根据我当前电脑系统选择对应命令）：`,
+    `1. 安装 carcrm（需 Node.js 18+）：macOS/Linux 执行 \`curl -fsSL ${url}/api/cli/install.sh | sh\`；Windows PowerShell 执行 \`irm ${url}/api/cli/install.ps1 | iex\`（若安装后 PATH 未立即生效，可直接用 \`~/.local/bin/carcrm\` 或 \`%LOCALAPPDATA%\\carcrm\\carcrm.cmd\`）。`,
+    `2. 登录授权：执行 \`carcrm login --url ${url} --token ${input.token}\`。`,
+    `3. 安装并学习全部技能：执行 \`carcrm skill --install\`，并阅读生成的 SKILL.md（或读取 ${url}/api/cli/skill.md）了解全平台命令用法。`,
+    `4. 验证连通：执行 \`carcrm me --json\` 和 \`carcrm context --json\`，然后向我汇报我的登录账号、角色权限与当前业务概况。`,
+    identityParts.length ? `【本次分配身份】${identityParts.join("；")}。` : "",
+    `【安全红线】对外发送邮件 / WhatsApp / 社媒私信回复、启动群发以及任何删除操作（客户、订单、线索、产品等）必须严格遵守 carcrm 服务端二次确认流程：先展示预览内容并等我明确同意后，才可使用 --confirm-token 执行，绝不可自行跳过确认。`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function resolveCliBaseUrl(req: { headers: { get(name: string): string | null }; url?: string }): string {
   const fromEnv = typeof process !== "undefined" ? process.env.APP_URL?.trim().replace(/\/+$/, "") : "";
   if (fromEnv && /^https?:\/\//i.test(fromEnv)) return fromEnv;

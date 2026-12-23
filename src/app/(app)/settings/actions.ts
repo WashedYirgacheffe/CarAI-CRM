@@ -140,12 +140,16 @@ const memberSchema = z.object({
   password: z.string().optional(),
 });
 
-export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<ActionState> {
+export async function saveMemberAction(
+  _p: ActionState,
+  fd: FormData,
+): Promise<ActionState & { memberId?: string; memberName?: string; memberEmail?: string; roleName?: string; dataScope?: string; openCliPrompt?: boolean }> {
   const user = await guard("settings.org");
   if (denied(user)) return user;
   const parsed = memberSchema.safeParse(Object.fromEntries(fd));
   if (!parsed.success) return fieldErrorsOf(parsed.error);
   const { id, name, email, phone, avatarUrl, departmentId, roleId, password } = parsed.data;
+  const openCliPrompt = fd.get("afterSave") === "cli_prompt";
   const safeAvatar = normalizeAvatarUrl(avatarUrl);
   const db = tenantDb(user.tenantId);
 
@@ -161,6 +165,7 @@ export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<A
     return { ok: false, fieldErrors: { email: ["该邮箱已被使用"] } };
   }
 
+  let savedId = id ?? "";
   if (id) {
     const target = await db.user.findFirst({ where: { id } });
     if (!target) return { ok: false, message: "成员不存在" };
@@ -193,7 +198,7 @@ export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<A
     if (!password || password.length < 8) {
       return { ok: false, fieldErrors: { password: ["初始密码至少 8 位"] } };
     }
-    await db.user.create({
+    const created = await db.user.create({
       data: {
         tenantId: user.tenantId,
         name,
@@ -204,11 +209,24 @@ export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<A
         roleId,
         passwordHash: await hashPassword(password),
       },
+      select: { id: true },
     });
+    savedId = created.id;
     await audit(user, { action: "create", entity: "member", entityName: name, summary: `添加了成员 ${name}（${email}，${dept.name} / ${role.name}）` });
   }
   revalidatePath("/settings/members");
-  return { ok: true, message: id ? "已更新" : "已添加成员" };
+  revalidatePath("/settings/roles");
+  revalidatePath("/settings/api-keys");
+  return {
+    ok: true,
+    message: id ? "已更新" : "已添加成员",
+    memberId: savedId,
+    memberName: name,
+    memberEmail: email,
+    roleName: role.name,
+    dataScope: role.dataScope,
+    openCliPrompt,
+  };
 }
 
 export async function setMemberStatusAction(id: string, active: boolean): Promise<ActionState> {

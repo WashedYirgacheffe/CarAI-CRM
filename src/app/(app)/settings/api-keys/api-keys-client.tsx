@@ -1,20 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Plus, ShieldCheck, Trash2, TriangleAlert } from "@/components/icons";
+import { Bot, Check, Copy, Plus, ShieldCheck, Trash2, TriangleAlert } from "@/components/icons";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/native-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { CliPromptDialog, type CliPromptMemberOption } from "@/components/crm/cli-prompt-dialog";
 import { runAction } from "@/hooks/use-action-form";
 import { formatDateTime } from "@/lib/crm";
-import { createApiTokenAction, revokeApiTokenAction, toggleTenantCliAction } from "./actions";
+import { buildCarcrmAgentPrompt, formatDataScopeLabel } from "@/lib/carcrm-skill";
+import { revokeApiTokenAction, toggleTenantCliAction, type CreatedApiTokenPayload } from "./actions";
 
 export type ApiTokenRow = {
   id: string;
@@ -22,6 +19,7 @@ export type ApiTokenRow = {
   prefix: string;
   ownerId: string;
   ownerName: string;
+  ownerRoleName: string;
   readonly: boolean;
   allowOutward: boolean;
   allowDelete: boolean;
@@ -33,7 +31,7 @@ export type ApiTokenRow = {
   createdAt: string;
 };
 
-function CopyBox({ code, label }: { code: string; label?: string }) {
+function CopyBox({ code, label, highlight }: { code: string; label?: string; highlight?: boolean }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -46,8 +44,14 @@ function CopyBox({ code, label }: { code: string; label?: string }) {
     }
   };
   return (
-    <div className="group relative rounded-xl border border-border/80 bg-muted/40 p-3 pr-11 font-mono text-xs leading-relaxed text-foreground">
-      <pre className="overflow-x-auto whitespace-pre-wrap break-all">{code}</pre>
+    <div
+      className={
+        highlight
+          ? "group relative rounded-xl border border-brand/35 bg-brand/5 p-3.5 pr-12 font-sans text-xs leading-relaxed text-foreground"
+          : "group relative rounded-xl border border-border/80 bg-muted/40 p-3 pr-11 font-mono text-xs leading-relaxed text-foreground"
+      }
+    >
+      <pre className="overflow-x-auto whitespace-pre-wrap break-all font-inherit">{code}</pre>
       <Button
         type="button"
         size="icon-xs"
@@ -65,34 +69,62 @@ function CopyBox({ code, label }: { code: string; label?: string }) {
 export function ApiKeysClient({
   baseUrl,
   cliEnabled,
-  isAdmin,
+  canToggleCli,
+  canManageAll,
   currentUserId,
   tz,
+  assignableMembers,
   tokens,
 }: {
   baseUrl: string;
   cliEnabled: boolean;
-  isAdmin: boolean;
+  canToggleCli: boolean;
+  canManageAll: boolean;
   currentUserId: string;
   tz: string;
+  assignableMembers: CliPromptMemberOption[];
   tokens: ApiTokenRow[];
 }) {
   const [createOpen, setCreateOpen] = useState(false);
-  const [freshToken, setFreshToken] = useState<{ raw: string; name: string } | null>(null);
+  const [freshToken, setFreshToken] = useState<CreatedApiTokenPayload | null>(null);
   const [toggling, setToggling] = useState(false);
 
   const installUnix = `curl -fsSL ${baseUrl}/api/cli/install.sh | sh`;
   const installWin = `irm ${baseUrl}/api/cli/install.ps1 | iex`;
   const installNpm = `npm i -g carcrm\n# 或免安装直接运行：\nnpx carcrm --help`;
   const loginCmd = freshToken
-    ? `carcrm login --url ${baseUrl} --token ${freshToken.raw}`
+    ? `carcrm login --url ${baseUrl} --token ${freshToken.rawToken}`
     : `carcrm login --url ${baseUrl} --token <你的访问令牌>`;
   const skillInstallCmd = `carcrm skill --install\n# 或直接给 WorkBuddy / Claude Code / GPT 投喂技能说明：\ncurl -fsSL ${baseUrl}/api/cli/skill.md`;
+
+  const freshPrompt = freshToken
+    ? buildCarcrmAgentPrompt({
+        baseUrl,
+        token: freshToken.rawToken,
+        memberName: freshToken.memberName,
+        memberEmail: freshToken.memberEmail,
+        roleName: freshToken.roleName,
+        dataScope: freshToken.dataScope,
+        readonly: freshToken.readonly,
+        allowOutward: freshToken.allowOutward,
+        allowDelete: freshToken.allowDelete,
+      })
+    : null;
+
+  const samplePrompt = buildCarcrmAgentPrompt({
+    baseUrl,
+    token: "<点右上角「生成 AI 一键接入提示词」自动填入专属令牌>",
+    memberName: assignableMembers.find((m) => m.id === currentUserId)?.name,
+    roleName: assignableMembers.find((m) => m.id === currentUserId)?.roleName,
+    dataScope: assignableMembers.find((m) => m.id === currentUserId)?.dataScope,
+    allowOutward: true,
+    allowDelete: false,
+  });
 
   return (
     <div className="space-y-5">
       {/* 企业级接入开关 */}
-      {isAdmin && (
+      {canToggleCli && (
         <div className="surface flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 text-sm font-medium">
@@ -120,19 +152,21 @@ export function ApiKeysClient({
         </div>
       )}
 
-      {/* 新创建的明文令牌展示（仅此一次） */}
-      {freshToken && (
+      {/* 新创建的一句话提示词与明文令牌展示（仅此一次） */}
+      {freshToken && freshPrompt && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 space-y-3">
           <div className="flex items-start gap-2 text-sm font-medium text-amber-900">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" />
             <div>
-              <p>令牌「{freshToken.name}」已创建成功！请立即复制保存，刷新或关闭页面后将无法再次查看完整明文。</p>
+              <p>
+                已为「{freshToken.memberName}（{freshToken.roleName} · {formatDataScopeLabel(freshToken.dataScope)}）」生成令牌「{freshToken.tokenName}」！刷新或关闭页面后无法再次查看完整明文。
+              </p>
             </div>
           </div>
           <div className="space-y-2">
-            <p className="text-xs font-medium text-amber-900/80">1. 访问令牌（Token）</p>
-            <CopyBox code={freshToken.raw} label="访问令牌" />
-            <p className="text-xs font-medium text-amber-900/80">2. 一键登录 carcrm 命令</p>
+            <p className="text-xs font-medium text-amber-950">推荐：直接复制下面这段话发给 AI，即可自动安装、登录并连好 carcrm</p>
+            <CopyBox code={freshPrompt} label="AI 一键接入提示词" highlight />
+            <p className="text-xs font-medium text-amber-900/80">手动终端登录命令（可选）</p>
             <CopyBox code={loginCmd} label="登录命令" />
           </div>
           <div className="flex justify-end">
@@ -147,22 +181,40 @@ export function ApiKeysClient({
       <div className="surface p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[15px] font-semibold">快速安装 carcrm 并接入外部 Agent</h2>
+            <h2 className="text-[15px] font-semibold">一键接入外部 AI（WorkBuddy / OpenClaw / Claude Code / Codex / GPT）</h2>
             <p className="text-xs text-muted-foreground">
-              支持 WorkBuddy、Claude Code、Codex、OpenClaw 等命令行 Agent；国内环境推荐使用服务器直连一键安装脚本（免翻墙）。
+              {canManageAll
+                ? "选择任意已分配好角色的成员，点击右侧按钮即可生成并复制一句话提示词发给对方或客户，粘贴给 AI 自动完成连接。"
+                : "点击右侧按钮生成你的专属接入提示词，直接发给你的 AI 助手即可自动完成安装与登录。"}
             </p>
           </div>
           <Button size="sm" disabled={!cliEnabled} onClick={() => setCreateOpen(true)}>
-            <Plus /> 新建访问令牌
+            <Bot className="size-4" /> 生成 AI 一键接入提示词
           </Button>
         </div>
 
-        <Tabs defaultValue="direct" className="w-full">
+        <Tabs defaultValue="prompt" className="w-full">
           <TabsList>
-            <TabsTrigger value="direct">一键安装（免翻墙推荐）</TabsTrigger>
+            <TabsTrigger value="prompt">一句话发给 AI（最推荐）</TabsTrigger>
+            <TabsTrigger value="direct">手动一键安装（免翻墙）</TabsTrigger>
             <TabsTrigger value="npm">NPM 安装</TabsTrigger>
-            <TabsTrigger value="agent">接入 WorkBuddy / Agent 技能</TabsTrigger>
+            <TabsTrigger value="agent">SKILL.md 与安全规则</TabsTrigger>
           </TabsList>
+
+          <TabsContent value="prompt" className="mt-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/25 bg-brand/5 px-3.5 py-2.5 text-xs">
+              <span className="text-foreground">
+                <strong>零命令行操作：</strong>点「生成 AI 一键接入提示词」选好成员/角色 → 自动复制含专属令牌的提示词 → 粘贴发给 AI，AI 自己装好 CLI 并完成登录。
+              </span>
+              <Button size="xs" disabled={!cliEnabled} onClick={() => setCreateOpen(true)}>
+                <Plus className="size-3.5" /> 立即生成并复制
+              </Button>
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-muted-foreground">提示词效果预览（生成时会自动填入真实访问令牌与所选成员角色）：</p>
+              <CopyBox code={samplePrompt} label="示例提示词" />
+            </div>
+          </TabsContent>
 
           <TabsContent value="direct" className="mt-3 space-y-3">
             <div className="space-y-1.5">
@@ -186,7 +238,10 @@ export function ApiKeysClient({
             </div>
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">也可通过环境变量免配置文件运行（适合云端 Agent / CI）：</p>
-              <CopyBox code={`export CARCRM_URL="${baseUrl}"\nexport CARCRM_TOKEN="<你的访问令牌>"\ncarcrm customers list --json`} label="环境变量配置" />
+              <CopyBox
+                code={`export CARCRM_URL="${baseUrl}"\nexport CARCRM_TOKEN="<你的访问令牌>"\ncarcrm customers list --json`}
+                label="环境变量配置"
+              />
             </div>
           </TabsContent>
 
@@ -218,7 +273,7 @@ export function ApiKeysClient({
           <TableHeader>
             <TableRow>
               <TableHead className="pl-5">名称 / 前缀</TableHead>
-              {isAdmin && <TableHead>所属成员</TableHead>}
+              {canManageAll && <TableHead>所属成员与角色</TableHead>}
               <TableHead>权限策略</TableHead>
               <TableHead>状态</TableHead>
               <TableHead>最近使用</TableHead>
@@ -229,8 +284,8 @@ export function ApiKeysClient({
           <TableBody>
             {tokens.length === 0 && (
               <TableRow>
-                <TableCell colSpan={isAdmin ? 7 : 6} className="h-28 text-center text-sm text-muted-foreground">
-                  还没有创建访问令牌，点右上角「新建访问令牌」开始接入 carcrm。
+                <TableCell colSpan={canManageAll ? 7 : 6} className="h-28 text-center text-sm text-muted-foreground">
+                  还没有创建访问令牌，点右上角「生成 AI 一键接入提示词」即可开始使用。
                 </TableCell>
               </TableRow>
             )}
@@ -243,10 +298,15 @@ export function ApiKeysClient({
                     <div className="font-medium">{t.name}</div>
                     <div className="font-mono text-xs text-muted-foreground">{t.prefix}…</div>
                   </TableCell>
-                  {isAdmin && (
+                  {canManageAll && (
                     <TableCell className="text-sm">
-                      {t.ownerName}
-                      {t.ownerId === currentUserId && <span className="ml-1 text-xs text-muted-foreground">(我)</span>}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{t.ownerName}</span>
+                        <Badge variant="outline" className="text-[11px]">
+                          {t.ownerRoleName}
+                        </Badge>
+                        {t.ownerId === currentUserId && <span className="text-xs text-muted-foreground">(我)</span>}
+                      </div>
                     </TableCell>
                   )}
                   <TableCell>
@@ -300,118 +360,16 @@ export function ApiKeysClient({
         </Table>
       </div>
 
-      {/* 新建令牌弹窗 */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-md">
-          {createOpen && (
-            <CreateTokenForm
-              onCreated={(raw, name) => {
-                setCreateOpen(false);
-                setFreshToken({ raw, name });
-              }}
-              onClose={() => setCreateOpen(false)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      {/* 生成 AI 一键接入提示词弹窗 */}
+      <CliPromptDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        baseUrl={baseUrl}
+        cliEnabled={cliEnabled}
+        members={assignableMembers}
+        defaultMemberId={currentUserId}
+        onCreated={(payload) => setFreshToken(payload)}
+      />
     </div>
-  );
-}
-
-function CreateTokenForm({ onCreated, onClose }: { onCreated: (raw: string, name: string) => void; onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [preset, setPreset] = useState<"standard" | "full" | "readonly">("standard");
-  const [expiresDays, setExpiresDays] = useState("90");
-  const [allowOutward, setAllowOutward] = useState(true);
-  const [allowDelete, setAllowDelete] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const onPresetChange = (v: "standard" | "full" | "readonly") => {
-    setPreset(v);
-    if (v === "readonly") {
-      setAllowOutward(false);
-      setAllowDelete(false);
-    } else if (v === "full") {
-      setAllowOutward(true);
-      setAllowDelete(true);
-    } else {
-      setAllowOutward(true);
-      setAllowDelete(false);
-    }
-  };
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    const r = await createApiTokenAction({
-      name: name.trim(),
-      preset,
-      expiresDays: Number(expiresDays) || 0,
-      allowOutward,
-      allowDelete,
-    });
-    setBusy(false);
-    if (r.ok && r.rawToken) {
-      toast.success(r.message);
-      onCreated(r.rawToken, r.tokenName ?? name.trim());
-    } else {
-      toast.error(r.message ?? "创建失败");
-    }
-  }
-
-  return (
-    <form onSubmit={submit}>
-      <DialogHeader>
-        <DialogTitle>新建 CLI / Agent 访问令牌</DialogTitle>
-        <DialogDescription>令牌权限不会超过你当前账号的角色权限；外发消息和删除数据始终需要二次确认。</DialogDescription>
-      </DialogHeader>
-      <FieldGroup className="gap-4 py-4">
-        <Field>
-          <FieldLabel htmlFor="tk-name">令牌名称</FieldLabel>
-          <Input id="tk-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="如：WorkBuddy 办公电脑 / GPT 助理" required autoFocus />
-        </Field>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field>
-            <FieldLabel htmlFor="tk-preset">权限模板</FieldLabel>
-            <NativeSelect id="tk-preset" value={preset} onChange={(e) => onPresetChange(e.target.value as "standard" | "full" | "readonly")}>
-              <option value="standard">业务读写（含外发，禁删除）</option>
-              <option value="full">全功能（含外发与删除）</option>
-              <option value="readonly">仅只读查询与分析</option>
-            </NativeSelect>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="tk-exp">有效期</FieldLabel>
-            <NativeSelect id="tk-exp" value={expiresDays} onChange={(e) => setExpiresDays(e.target.value)}>
-              <option value="30">30 天</option>
-              <option value="90">90 天（推荐）</option>
-              <option value="180">180 天</option>
-              <option value="365">1 年</option>
-              <option value="0">永不过期</option>
-            </NativeSelect>
-          </Field>
-        </div>
-        {preset !== "readonly" && (
-          <div className="space-y-2 rounded-xl border border-border/70 bg-muted/25 p-3">
-            <label className="flex cursor-pointer items-center gap-2 text-sm">
-              <Checkbox checked={allowOutward} onCheckedChange={(v) => setAllowOutward(v === true)} />
-              允许对外发送（邮件 / WhatsApp / 社媒回复，强制二次确认）
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 text-sm">
-              <Checkbox checked={allowDelete} onCheckedChange={(v) => setAllowDelete(v === true)} />
-              允许删除操作（客户 / 订单 / 线索 / 产品等，强制二次确认）
-            </label>
-            <FieldDescription>取消勾选后，外部 Agent 即使带确认令牌也无法执行对应操作。</FieldDescription>
-          </div>
-        )}
-      </FieldGroup>
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
-          取消
-        </Button>
-        <Button type="submit" disabled={busy || !name.trim()}>
-          {busy ? "创建中…" : "生成令牌"}
-        </Button>
-      </DialogFooter>
-    </form>
   );
 }

@@ -7,7 +7,14 @@ import {
   issueConfirmToken,
   verifyConfirmToken,
 } from "../cli-confirm";
-import { buildCarcrmSkillMd, CARCRM_VERSION, resolveCliBaseUrl } from "../carcrm-skill";
+import {
+  buildCarcrmAgentPrompt,
+  buildCarcrmSkillMd,
+  CARCRM_VERSION,
+  formatDataScopeLabel,
+  formatTokenPolicyLabel,
+  resolveCliBaseUrl,
+} from "../carcrm-skill";
 
 const TEST_SECRET = "unit-test-confirm-secret-2026";
 
@@ -102,5 +109,30 @@ describe("carcrm SKILL.md 与基础 URL 解析", () => {
     } finally {
       if (prev !== undefined) process.env.APP_URL = prev;
     }
+  });
+
+  it("buildCarcrmAgentPrompt 生成包含安装、登录、技能、角色与二次确认红线的一句话提示词", () => {
+    const prompt = buildCarcrmAgentPrompt({
+      baseUrl: "https://crm.caraicrm.com/",
+      token: "cc_pat_test_123456",
+      memberName: "张三",
+      memberEmail: "zhangsan@company.com",
+      roleName: "业务员",
+      dataScope: "SELF",
+      readonly: false,
+      allowOutward: true,
+      allowDelete: false,
+    });
+    assert.ok(prompt.includes("https://crm.caraicrm.com/api/cli/install.sh"));
+    assert.ok(prompt.includes("https://crm.caraicrm.com/api/cli/install.ps1"));
+    assert.ok(prompt.includes("carcrm login --url https://crm.caraicrm.com --token cc_pat_test_123456"));
+    assert.ok(prompt.includes("carcrm skill --install"));
+    assert.ok(prompt.includes("carcrm me --json"));
+    assert.ok(prompt.includes("张三"));
+    assert.ok(prompt.includes("业务员"));
+    assert.ok(prompt.includes("仅本人数据"));
+    assert.ok(prompt.includes("--confirm-token"));
+    assert.equal(formatDataScopeLabel("ALL"), "全公司数据");
+    assert.equal(formatTokenPolicyLabel({ readonly: true }), "仅只读查询与分析（禁止修改、外发与删除）");
   });
 });

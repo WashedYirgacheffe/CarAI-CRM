@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { MoreHorizontal, Plus } from "@/components/icons";
+import { Bot, MoreHorizontal, Plus } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,7 @@ import { NativeSelect } from "@/components/native-select";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { EntityAvatar } from "@/components/crm/entity-avatar";
+import { CliPromptDialog, type CliPromptMemberOption } from "@/components/crm/cli-prompt-dialog";
 import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { saveMemberAction, setMemberStatusAction } from "../actions";
 
@@ -30,6 +31,7 @@ export type MemberRow = {
   departmentName: string | null;
   roleId: string;
   roleName: string;
+  dataScope: string;
   lastLoginAt: string | null;
 };
 
@@ -40,13 +42,31 @@ export function MemberTable({
   departments,
   roles,
   currentUserId,
+  currentUserIsOwner,
+  baseUrl,
+  cliEnabled,
 }: {
   members: MemberRow[];
   departments: Option[];
   roles: Option[];
   currentUserId: string;
+  currentUserIsOwner: boolean;
+  baseUrl: string;
+  cliEnabled: boolean;
 }) {
   const [editing, setEditing] = useState<Partial<MemberRow> | null>(null);
+  const [promptMember, setPromptMember] = useState<CliPromptMemberOption | null>(null);
+
+  const canPrompt = (m: MemberRow) => m.active && (!m.isOwner || currentUserIsOwner);
+  const toPromptTarget = (m: MemberRow): CliPromptMemberOption => ({
+    id: m.id,
+    name: m.name,
+    email: m.email,
+    roleName: m.roleName,
+    dataScope: m.dataScope,
+    isOwner: m.isOwner,
+  });
+
   const status = (m: MemberRow) =>
     m.active ? (
       <Badge variant="outline" className="border-emerald-600/30 text-emerald-700">
@@ -63,7 +83,12 @@ export function MemberTable({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => setEditing(m)}>编辑</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setEditing(m)}>编辑 / 分配角色</DropdownMenuItem>
+        {canPrompt(m) && (
+          <DropdownMenuItem onSelect={() => setPromptMember(toPromptTarget(m))}>
+            <Bot className="size-3.5" /> 生成 AI 接入提示词
+          </DropdownMenuItem>
+        )}
         {!m.isOwner && m.id !== currentUserId && (
           <DropdownMenuItem variant={m.active ? "destructive" : "default"} onSelect={() => runAction(setMemberStatusAction(m.id, !m.active))}>
             {m.active ? "停用账号" : "启用账号"}
@@ -111,6 +136,13 @@ export function MemberTable({
                   ["最近登录", m.lastLoginAt ? fmt.format(new Date(m.lastLoginAt)) : "从未登录"],
                 ]}
               />
+              {canPrompt(m) && (
+                <div className="mt-2.5 flex justify-end">
+                  <Button type="button" size="xs" variant="outline" onClick={() => setPromptMember(toPromptTarget(m))}>
+                    <Bot className="size-3.5" /> 复制 AI 接入提示词
+                  </Button>
+                </div>
+              )}
             </MobileCard>
           ))}
         </MobileList>
@@ -124,7 +156,7 @@ export function MemberTable({
                 <TableHead>角色</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>最近登录</TableHead>
-                <TableHead className="w-10" />
+                <TableHead className="w-40 text-right pr-4">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -150,7 +182,22 @@ export function MemberTable({
                     )}
                   </TableCell>
                   <TableCell className="tabular-nums">{m.lastLoginAt ? fmt.format(new Date(m.lastLoginAt)) : "从未登录"}</TableCell>
-                  <TableCell>{menu(m)}</TableCell>
+                  <TableCell className="pr-3">
+                    <div className="flex items-center justify-end gap-1">
+                      {canPrompt(m) && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => setPromptMember(toPromptTarget(m))}
+                          title="按该成员已分配的角色生成发给 AI 的一键接入提示词"
+                        >
+                          <Bot className="size-3.5" /> AI 接入
+                        </Button>
+                      )}
+                      {menu(m)}
+                    </div>
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -160,10 +207,28 @@ export function MemberTable({
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent>
           {editing && (
-            <MemberForm key={editing.id ?? "new"} member={editing} departments={departments} roles={roles} onDone={() => setEditing(null)} />
+            <MemberForm
+              key={editing.id ?? "new"}
+              member={editing}
+              departments={departments}
+              roles={roles}
+              canGeneratePrompt={(!editing.isOwner || currentUserIsOwner) && editing.active !== false}
+              onDone={(promptTarget) => {
+                setEditing(null);
+                if (promptTarget) setPromptMember(promptTarget);
+              }}
+            />
           )}
         </DialogContent>
       </Dialog>
+
+      <CliPromptDialog
+        open={!!promptMember}
+        onOpenChange={(o) => !o && setPromptMember(null)}
+        baseUrl={baseUrl}
+        cliEnabled={cliEnabled}
+        fixedMember={promptMember}
+      />
     </>
   );
 }
@@ -172,14 +237,29 @@ function MemberForm({
   member,
   departments,
   roles,
+  canGeneratePrompt,
   onDone,
 }: {
   member: Partial<MemberRow>;
   departments: Option[];
   roles: Option[];
-  onDone: () => void;
+  canGeneratePrompt: boolean;
+  onDone: (promptTarget?: CliPromptMemberOption) => void;
 }) {
-  const [state, action, pending] = useActionForm(saveMemberAction, onDone);
+  const [state, action, pending] = useActionForm(saveMemberAction, (_form, result) => {
+    if (result.openCliPrompt && result.memberId) {
+      onDone({
+        id: result.memberId,
+        name: result.memberName ?? member.name ?? "",
+        email: result.memberEmail ?? member.email ?? "",
+        roleName: result.roleName ?? member.roleName ?? "",
+        dataScope: result.dataScope ?? member.dataScope ?? "SELF",
+        isOwner: member.isOwner,
+      });
+    } else {
+      onDone();
+    }
+  });
   const [memberName, setMemberName] = useState(member.name ?? "");
   const isNew = !member.id;
   return (
@@ -249,10 +329,16 @@ function MemberForm({
           <FieldErrors state={state} name="password" />
         </Field>
       </FieldGroup>
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onDone}>
+      <DialogFooter className="flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => onDone()}>
           取消
         </Button>
+        {canGeneratePrompt && (
+          <Button type="submit" name="afterSave" value="cli_prompt" variant="secondary" disabled={pending}>
+            <Bot className="size-3.5" />
+            {pending ? "保存中…" : "保存并生成 AI 提示词"}
+          </Button>
+        )}
         <Button type="submit" disabled={pending}>
           {pending ? "保存中…" : "保存"}
         </Button>
