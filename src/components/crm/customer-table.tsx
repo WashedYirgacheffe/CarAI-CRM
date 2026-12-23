@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { HeroText, setHero } from "@/lib/nav-hero";
 import { formatCustomerRemark, formatDate, relativeDays } from "@/lib/crm";
 import { CopyRemarkButton, CountryLabel, GradeBadge, PendingCompanyBadge, StarRating, StatusBadge, Tags } from "@/components/crm/bits";
+import { EntityAvatar } from "@/components/crm/entity-avatar";
 import { CustomerForm, type CustomerOptionsProp } from "@/components/crm/customer-form";
 import { assignPoolCustomersAction, claimCustomersAction, releaseCustomersAction, transferCustomersAction } from "@/app/(app)/customers/actions";
 import type { CustomerRow } from "@/server/customer-list";
@@ -314,10 +315,11 @@ export function CustomerTable({
                     <Checkbox aria-label={`选择 ${r.name}`} checked={selected.has(r.id)} onCheckedChange={(v) => toggle(r.id, !!v)} />
                   </TableCell>
                   <TableCell className="max-w-80">
-                    <div className="flex items-start gap-1.5">
-                      {!remarkView && <GradeBadge value={r.grade} className="mt-0.5 shrink-0" />}
+                    <div className="flex items-start gap-2.5">
+                      <EntityAvatar src={r.avatarUrl} name={r.name} shape="rounded" size="sm" className="mt-0.5" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
+                          {!remarkView && <GradeBadge value={r.grade} className="shrink-0" />}
                           <Link
                             href={`/customers/${r.id}`}
                             onClick={(e) => setHero({ key: `cust:${r.id}`, name: r.name }, "all", e.currentTarget)}

@@ -6,8 +6,11 @@ import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser, type CurrentUser } from "@/server/auth";
 import { allMembers, inScope } from "@/server/scope";
 import { findDuplicates, getCustomerForUser } from "@/server/customers";
+import { audit } from "@/server/audit";
+import { maybeCreateLeadFromAnalyzedMail } from "@/server/mail/archive";
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
 import { CURRENCIES, LEAD_INVALID_REASONS, LEAD_OPEN_STATUSES, LEAD_STATUSES, extractDomain, normalizeCompanyName } from "@/lib/crm";
+import { normalizeLeadIntakeRules, type LeadIntakeRules } from "@/lib/lead-rules";
 
 const opt = z.string().trim().max(500).optional().transform((v) => v || null);
 
@@ -284,4 +287,217 @@ export async function convertLeadAction(_p: ActionState, fd: FormData): Promise<
   revalidatePath("/customers", "layout");
   revalidatePath("/opportunities");
   return { ok: true, message: merged ? "已并入已有客户" : "已转为客户", customerId };
+}
+
+// ── 批量管理线索 ──
+
+/** 筛出当前用户能操作的一批线索 */
+async function workableLeads(user: CurrentUser, rawIds: string[]) {
+  const ids = [...new Set(rawIds.map((x) => x.trim()).filter(Boolean))].slice(0, 200);
+  if (!ids.length) return [];
+  const rows = await tenantDb(user.tenantId).lead.findMany({ where: { id: { in: ids } } });
+  const out = [];
+  for (const l of rows) {
+    if (!l.ownerId || (await inScope(user, l.ownerId))) out.push(l);
+  }
+  return out;
+}
+
+/** 批量领取未分配的线索 */
+export async function batchClaimLeadsAction(ids: string[]): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.edit")) return denied();
+  const clean = [...new Set(ids.filter(Boolean))].slice(0, 200);
+  if (!clean.length) return denied("请先选择线索");
+  const { count } = await prisma.lead.updateMany({
+    where: { tenantId: user.tenantId, id: { in: clean }, ownerId: null, status: { in: [...LEAD_OPEN_STATUSES] } },
+    data: { ownerId: user.id, assignedAt: new Date() },
+  });
+  if (!count) return denied("所选线索里没有可领取的待分配线索");
+  revalidate();
+  return { ok: true, message: `已领取 ${count} 条线索` };
+}
+
+/** 批量退回「待分配」 */
+export async function batchUnassignLeadsAction(ids: string[]): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.assign")) return denied();
+  const clean = [...new Set(ids.filter(Boolean))].slice(0, 200);
+  if (!clean.length) return denied("请先选择线索");
+  const { count } = await prisma.lead.updateMany({
+    where: { tenantId: user.tenantId, id: { in: clean }, status: { not: "CONVERTED" } },
+    data: { ownerId: null, assignedAt: null },
+  });
+  revalidate();
+  return { ok: true, message: `已将 ${count} 条线索退回「待分配」` };
+}
+
+/** 批量修改线索状态（含批量标记无效 / 批量恢复为新线索） */
+export async function batchSetLeadStatusAction(
+  ids: string[],
+  status: "NEW" | "QUALIFYING" | "CONTACTED" | "INVALID",
+  invalid?: { reason?: string; note?: string },
+): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.edit")) return denied();
+  if (![...LEAD_OPEN_STATUSES, "INVALID"].includes(status)) return denied("状态不正确");
+  const isInvalid = status === "INVALID";
+  const reason = invalid?.reason?.trim();
+  if (isInvalid && !(LEAD_INVALID_REASONS as readonly string[]).includes(reason ?? "")) return denied("请选择无效原因");
+  const leads = (await workableLeads(user, ids)).filter((l) => l.status !== "CONVERTED");
+  if (!leads.length) return denied("所选线索里没有可修改状态的线索");
+
+  await tenantDb(user.tenantId).lead.updateMany({
+    where: { id: { in: leads.map((l) => l.id) } },
+    data: {
+      status,
+      invalidReason: isInvalid ? reason : null,
+      invalidNote: isInvalid ? invalid?.note?.trim().slice(0, 500) || null : null,
+      invalidAt: isInvalid ? new Date() : null,
+    },
+  });
+  revalidate();
+  return {
+    ok: true,
+    message: isInvalid ? `已将 ${leads.length} 条线索标记为无效` : `已将 ${leads.length} 条线索改为「${LEAD_STATUS_LABEL[status]}」`,
+  };
+}
+
+/** 批量修改线索的来源 / 国家 */
+export async function batchUpdateLeadsMetaAction(
+  ids: string[],
+  patch: { source?: string; country?: string },
+): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.edit")) return denied();
+  const leads = await workableLeads(user, ids);
+  if (!leads.length) return denied("没有可修改的线索");
+  const data: Record<string, string | null> = {};
+  if (patch.source !== undefined) data.source = patch.source.trim().slice(0, 100) || null;
+  if (patch.country !== undefined) data.country = patch.country.trim().toUpperCase().slice(0, 2) || null;
+  if (!Object.keys(data).length) return denied("请至少选择一项要修改的内容");
+  await tenantDb(user.tenantId).lead.updateMany({ where: { id: { in: leads.map((l) => l.id) } }, data });
+  revalidate();
+  return { ok: true, message: `已批量更新 ${leads.length} 条线索` };
+}
+
+/** 批量转为客户（自动查重并入已有客户，跳过已转化或无权合并的线索） */
+export async function batchConvertLeadsAction(ids: string[], opts?: { withOpportunity?: boolean }): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.edit")) return denied();
+  const leads = (await workableLeads(user, ids)).filter((l) => l.status !== "CONVERTED" && l.status !== "INVALID");
+  if (!leads.length) return denied("所选线索里没有可转客户的进行中线索");
+
+  let converted = 0;
+  let merged = 0;
+  const skipped: string[] = [];
+
+  for (const lead of leads) {
+    const fallbackName =
+      lead.companyName?.trim() ||
+      lead.contactName?.trim() ||
+      (lead.email ? lead.email.split("@")[1]?.split(".")[0] || lead.email.split("@")[0] : "") ||
+      "";
+    if (fallbackName.length < 2) {
+      skipped.push(lead.email || lead.phone || lead.id);
+      continue;
+    }
+    const fd = new FormData();
+    fd.set("id", lead.id);
+    fd.set("customerName", fallbackName);
+    if (opts?.withOpportunity && can(user, "opportunity.create")) {
+      fd.set("withOpportunity", "on");
+      if (lead.products) fd.set("oppName", `${lead.products} 询盘`.slice(0, 100));
+    }
+    const r = await convertLeadAction({}, fd);
+    if (r.ok) {
+      converted++;
+      if (r.message?.includes("并入")) merged++;
+    } else {
+      skipped.push(`${fallbackName}（${r.message ?? "失败"}）`);
+    }
+  }
+
+  revalidate();
+  revalidatePath("/customers", "layout");
+  revalidatePath("/opportunities");
+  if (!converted) return { ok: false, message: `未能转换：${skipped.slice(0, 3).join("；")}` };
+  const parts = [`已转换 ${converted} 条线索`];
+  if (merged) parts.push(`其中 ${merged} 条并入老客户`);
+  if (skipped.length) parts.push(`${skipped.length} 条跳过`);
+  return { ok: true, message: parts.join("，") };
+}
+
+/** 批量删除线索 */
+export async function batchDeleteLeadsAction(ids: string[]): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.delete")) return denied();
+  const leads = await workableLeads(user, ids);
+  if (!leads.length) return denied("没有可删除的线索");
+  await tenantDb(user.tenantId).lead.deleteMany({ where: { id: { in: leads.map((l) => l.id) } } });
+  await audit(user, {
+    action: "delete",
+    entity: "lead",
+    entityName: `${leads.length} 条线索`,
+    summary: `批量删除了 ${leads.length} 条线索`,
+  });
+  revalidate();
+  return { ok: true, message: `已删除 ${leads.length} 条线索` };
+}
+
+// ── 线索入池范围与条件配置 ──
+
+export async function saveLeadIntakeRulesAction(raw: Partial<LeadIntakeRules>): Promise<ActionState & { rules?: LeadIntakeRules }> {
+  const user = await requireUser();
+  if (!can(user, "lead.assign") && !can(user, "settings.business")) {
+    return denied("需要「分配线索」或「业务设置」权限才能修改入池条件");
+  }
+  const rules = normalizeLeadIntakeRules(raw);
+  if (rules.defaultOwnerMode === "fixed" && rules.defaultOwnerId) {
+    const target = (await allMembers(user.tenantId)).find((m) => m.id === rules.defaultOwnerId);
+    if (!target) return denied("指定的默认负责人不存在或已停用");
+  }
+  await prisma.tenant.update({
+    where: { id: user.tenantId },
+    data: { leadIntakeRules: rules },
+  });
+  await audit(user, {
+    action: "update",
+    entity: "settings",
+    entityName: "线索入池规则",
+    summary: "更新了线索 / 询盘自动进入范围与条件",
+    detail: rules,
+  });
+  revalidate();
+  return { ok: true, message: "线索入池条件已保存", rules };
+}
+
+/** 按当前入池规则补扫最近 N 天未建线索的收件箱邮件 */
+export async function rescanMailLeadsAction(days = 14): Promise<ActionState> {
+  const user = await requireUser();
+  if (!can(user, "lead.assign") && !can(user, "settings.business") && !can(user, "lead.create")) {
+    return denied();
+  }
+  const windowDays = Math.max(1, Math.min(90, Math.round(Number(days) || 14)));
+  const since = new Date(Date.now() - windowDays * 86_400_000);
+  const rows = await prisma.mailMessage.findMany({
+    where: {
+      tenantId: user.tenantId,
+      folder: "INBOX",
+      customerId: null,
+      leadId: null,
+      date: { gte: since },
+      account: { autoLead: true },
+    },
+    orderBy: { date: "desc" },
+    take: 200,
+    select: { id: true },
+  });
+  let created = 0;
+  for (const r of rows) {
+    const id = await maybeCreateLeadFromAnalyzedMail(r.id);
+    if (id) created++;
+  }
+  revalidate();
+  return { ok: true, message: `已按当前规则扫描最近 ${windowDays} 天 ${rows.length} 封未归档来信，入池 ${created} 条线索` };
 }

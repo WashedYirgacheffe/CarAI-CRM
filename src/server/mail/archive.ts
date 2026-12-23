@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "@/server/db";
 import { LEAD_OPEN_STATUSES, extractDomain } from "@/lib/crm";
+import { evaluateLeadCandidate, normalizeLeadIntakeRules, resolveLeadOwnerId, type LeadIntakeRules } from "@/lib/lead-rules";
 import { touchCustomer } from "@/server/pool";
 import type { MailAddress } from "@/server/mail/store";
 
@@ -130,16 +131,46 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
     return { customerId: null, contactId: null, leadId: null };
   }
 
+  const tenant = await prisma.tenant.findUnique({ where: { id: m.tenantId }, select: { leadIntakeRules: true } });
+  const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
+  const verdict = evaluateLeadCandidate(rules, {
+    channel: "mail",
+    mailboxId: m.accountId,
+    email: m.from.address,
+    subject: m.subject,
+    body: m.snippet,
+    aiIntent: null,
+  });
+  if (!verdict.allowed) {
+    return { customerId: null, contactId: null, leadId: null };
+  }
+
+  const leadId = await createOrReuseMailLead(rules, {
+    tenantId: m.tenantId,
+    userId: m.userId,
+    from: m.from,
+    subject: m.subject,
+    snippet: m.snippet,
+  });
+  return { customerId: null, contactId: null, leadId };
+}
+
+async function createOrReuseMailLead(
+  rules: LeadIntakeRules,
+  m: { tenantId: string; userId: string; from: MailAddress; subject: string; snippet: string },
+) {
+  const dedupeSince = rules.dedupeDays > 0 ? new Date(Date.now() - rules.dedupeDays * 86_400_000) : null;
   const existing = await prisma.lead.findFirst({
     where: {
       tenantId: m.tenantId,
       email: { equals: m.from.address, mode: "insensitive" },
-      status: { in: [...LEAD_OPEN_STATUSES] },
+      ...(dedupeSince ? { OR: [{ status: { in: [...LEAD_OPEN_STATUSES] } }, { createdAt: { gte: dedupeSince } }] } : { status: { in: [...LEAD_OPEN_STATUSES] } }),
     },
     select: { id: true },
   });
-  if (existing) return { customerId: null, contactId: null, leadId: existing.id };
+  if (existing) return existing.id;
 
+  const ownerId = resolveLeadOwnerId(rules, m.userId);
   const domain = extractDomain(m.from.address);
   const lead = await prisma.lead.create({
     data: {
@@ -149,9 +180,60 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
       email: m.from.address,
       source: "邮件来信",
       inquiry: `${m.subject || "(无主题)"}\n${m.snippet}`.slice(0, 2000),
-      ownerId: m.userId,
-      assignedAt: new Date(),
+      ownerId,
+      assignedAt: ownerId ? new Date() : null,
     },
   });
-  return { customerId: null, contactId: null, leadId: lead.id };
+  return lead.id;
+}
+
+/**
+ * 邮件 AI 意图识别完成或人工触发补扫时调用：
+ * 若该邮件尚未关联客户/线索、来自开启了 autoLead 的邮箱，且命中当前企业的入池规则，则自动建线索并回写 leadId。
+ */
+export async function maybeCreateLeadFromAnalyzedMail(mailMessageId: string): Promise<string | null> {
+  const msg = await prisma.mailMessage.findUnique({
+    where: { id: mailMessageId },
+    select: {
+      id: true,
+      tenantId: true,
+      accountId: true,
+      folder: true,
+      fromAddr: true,
+      fromName: true,
+      subject: true,
+      snippet: true,
+      text: true,
+      aiIntent: true,
+      customerId: true,
+      leadId: true,
+      account: { select: { userId: true, email: true, autoLead: true } },
+    },
+  });
+  if (!msg || msg.folder !== "INBOX" || msg.customerId || msg.leadId || !msg.account.autoLead) return null;
+  if (!msg.fromAddr || AUTOMATED.test(msg.fromAddr)) return null;
+  const internal = await internalAddresses(msg.tenantId);
+  if (internal.has(msg.fromAddr.toLowerCase())) return null;
+
+  const tenant = await prisma.tenant.findUnique({ where: { id: msg.tenantId }, select: { leadIntakeRules: true } });
+  const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
+  const verdict = evaluateLeadCandidate(rules, {
+    channel: "mail",
+    mailboxId: msg.accountId,
+    email: msg.fromAddr,
+    subject: msg.subject,
+    body: msg.text ?? msg.snippet,
+    aiIntent: msg.aiIntent,
+  });
+  if (!verdict.allowed) return null;
+
+  const leadId = await createOrReuseMailLead(rules, {
+    tenantId: msg.tenantId,
+    userId: msg.account.userId,
+    from: { address: msg.fromAddr, name: msg.fromName ?? "" },
+    subject: msg.subject,
+    snippet: msg.snippet,
+  });
+  await prisma.mailMessage.update({ where: { id: msg.id }, data: { leadId } });
+  return leadId;
 }

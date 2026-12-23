@@ -18,7 +18,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
     <AppShell
       modules={filterModules(user.permissions)}
       tenantName={user.tenantName}
-      user={{ name: user.name, email: user.email, roleName: user.roleName, isOwner: user.isOwner }}
+      user={{ name: user.name, email: user.email, avatarUrl: user.avatarUrl, roleName: user.roleName, isOwner: user.isOwner }}
       menuCollapsed={menuCollapsed}
       ai={can(user, "ai.use") && aiConfigured() ? `crm-ai:${user.id}` : null}
       aiVoice={aiVoice}

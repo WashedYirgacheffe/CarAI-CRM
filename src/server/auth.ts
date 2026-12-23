@@ -78,6 +78,7 @@ export type CurrentUser = {
   id: string;
   name: string;
   email: string;
+  avatarUrl: string | null;
   isOwner: boolean;
   tenantId: string;
   tenantName: string;
@@ -111,6 +112,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     id: u.id,
     name: u.name,
     email: u.email,
+    avatarUrl: u.avatarUrl,
     isOwner: u.isOwner,
     tenantId: u.tenantId,
     tenantName: u.tenant.name,

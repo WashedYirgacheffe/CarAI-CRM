@@ -40,15 +40,17 @@ export function Thumb({ src, alt = "", className }: { src?: string | null; alt?:
   );
 }
 
-const IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,image/gif";
-const VIDEO_ACCEPT = "video/mp4,video/webm,video/quicktime";
+const IMAGE_ACCEPT = "image/*,.jpg,.jpeg,.png,.webp,.gif,.avif,.bmp,.ico,.tif,.tiff,.heic,.heif";
+const VIDEO_ACCEPT = "video/mp4,video/webm,video/quicktime,video/x-m4v,video/x-matroska,.mp4,.webm,.mov,.m4v,.mkv";
 
 /** 上传一个文件到 /api/upload（请求体就是文件本身），返回 URL；带上传进度 */
-export function uploadFile(file: File, onProgress?: (pct: number) => void): Promise<string> {
+export function uploadFile(file: File | Blob, onProgress?: (pct: number) => void, fileName?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload");
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    const name = fileName ?? (file instanceof File ? file.name : "");
+    if (name) xhr.setRequestHeader("X-File-Name", encodeURIComponent(name));
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100));
     xhr.onload = () => {
       let data: { url?: string; error?: string } = {};
@@ -107,7 +109,7 @@ export function ImageUpload({ name, defaultValue }: { name: string; defaultValue
             <X className="size-3" /> 移除
           </button>
         )}
-        <p className="mt-1">JPG / PNG / WebP，不超过 10MB</p>
+        <p className="mt-1">JPG / PNG / WebP / GIF / AVIF / BMP / HEIC，不超过 10MB</p>
       </div>
       <input
         ref={input}

@@ -54,6 +54,7 @@ import { FOLLOW_METHODS, countryName, followMethodLabel, formatCustomerRemark, f
 import { COUNTRY_TZ } from "@/lib/dashboard";
 import { timezoneDiffHours } from "@/lib/timezone";
 import { CopyRemarkButton, GradeBadge, PendingCompanyBadge, StarRating, StatusBadge } from "@/components/crm/bits";
+import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { CustomerForm, type CustomerOptionsProp, type EditableCustomer } from "@/components/crm/customer-form";
 import { ReleaseForm } from "@/components/crm/customer-table";
 import { OpportunityForm, type StageOption } from "@/components/crm/opportunity-form";
@@ -70,6 +71,7 @@ import {
   deleteCustomerAction,
   releaseCustomersAction,
   saveContactAction,
+  setCustomerAvatarAction,
   setGradeAction,
   setStarAction,
   transferCustomersAction,
@@ -339,10 +341,17 @@ export function CustomerDetail({
             <div className="relative space-y-4 p-4 md:p-5">
               <div className="flex items-start gap-4">
                 <div className="relative shrink-0">
-                  <div className="ac-tile size-14 font-brand text-2xl font-medium">{initialOf(c.name)}</div>
+                  <AvatarUpload
+                    compact
+                    value={c.avatarUrl}
+                    displayName={c.name}
+                    shape="rounded"
+                    disabled={!canEdit}
+                    onSave={(url) => setCustomerAvatarAction(c.id, url)}
+                  />
                   <span
                     className={cn(
-                      "absolute -right-1.5 -bottom-1.5 rounded-full px-1.5 py-px text-[10px] font-medium ring-2 ring-card",
+                      "pointer-events-none absolute -right-1.5 -bottom-1.5 rounded-full px-1.5 py-px text-[10px] font-medium ring-2 ring-card",
                       access.inPool ? "bg-amber-100 text-amber-700" : "bg-primary text-primary-foreground",
                     )}
                   >

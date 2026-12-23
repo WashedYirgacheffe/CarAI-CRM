@@ -75,7 +75,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 type Badges = Partial<Record<BadgeKey, number>> & { due?: DueReminder[] };
-type UserInfo = { name: string; email: string; roleName: string; isOwner: boolean };
+type UserInfo = { name: string; email: string; avatarUrl?: string | null; roleName: string; isOwner: boolean };
 
 const MENU_COOKIE = "navmenu";
 

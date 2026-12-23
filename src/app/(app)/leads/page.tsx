@@ -3,14 +3,16 @@ import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { Pager } from "@/components/crm/customer-filters";
 import { can, requirePermission } from "@/server/auth";
-import { tenantDb } from "@/server/db";
+import { prisma, tenantDb } from "@/server/db";
 import { allMembers, scopeOwnerIds } from "@/server/scope";
 import { PAGE_SIZE } from "@/server/customer-list";
 import { cn } from "@/lib/utils";
 import { LEAD_OPEN_STATUSES } from "@/lib/crm";
+import { normalizeLeadIntakeRules, summarizeLeadIntakeRules } from "@/lib/lead-rules";
 import type { Prisma } from "@/generated/prisma/client";
 import { LeadTable, NewLeadButton } from "./lead-table";
 import { LeadInsights } from "./lead-insights";
+import { LeadRulesButton } from "./lead-rules-dialog";
 
 export const metadata: Metadata = { title: "线索 / 询盘" };
 
@@ -22,12 +24,20 @@ const TABS = [
   { key: "all", label: "全部" },
 ] as const;
 
+const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)?.trim() ?? "";
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+
 export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
   const user = await requirePermission("lead.view");
   const sp = await searchParams;
-  const tab = (TABS.find((t) => t.key === sp.tab)?.key ?? "todo") as (typeof TABS)[number]["key"];
-  const q = (typeof sp.q === "string" ? sp.q : "").trim();
-  const page = Math.max(1, Number(sp.page) || 1);
+  const tab = (TABS.find((t) => t.key === one(sp.tab))?.key ?? "todo") as (typeof TABS)[number]["key"];
+  const q = one(sp.q);
+  const source = one(sp.source);
+  const country = one(sp.country).toUpperCase();
+  const owner = one(sp.owner);
+  const daysRaw = one(sp.days);
+  const days = ["7", "30", "90"].includes(daysRaw) ? Number(daysRaw) : 0;
+  const page = Math.max(1, Number(one(sp.page)) || 1);
 
   const scope = await scopeOwnerIds(user);
   const mine: Prisma.LeadWhereInput = scope ? { ownerId: { in: scope } } : { ownerId: { not: null } };
@@ -39,15 +49,17 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
     all: { OR: [mine, { ownerId: null }] },
   };
   const contains = { contains: q, mode: "insensitive" as const };
-  const where: Prisma.LeadWhereInput = {
-    AND: [
-      byTab[tab],
-      q ? { OR: [{ companyName: contains }, { contactName: contains }, { email: contains }, { inquiry: contains }, { products: contains }] } : {},
-    ],
-  };
+  const extraFilters: Prisma.LeadWhereInput[] = [
+    q ? { OR: [{ companyName: contains }, { contactName: contains }, { email: contains }, { inquiry: contains }, { products: contains }] } : {},
+    source ? { source } : {},
+    country ? { country } : {},
+    owner === "__unassigned__" ? { ownerId: null } : owner ? { ownerId: owner } : {},
+    days > 0 ? { createdAt: { gte: daysAgo(days) } } : {},
+  ];
+  const where: Prisma.LeadWhereInput = { AND: [byTab[tab], ...extraFilters] };
 
   const db = tenantDb(user.tenantId);
-  const [total, rows, counts, members] = await Promise.all([
+  const [total, rows, counts, members, tenant, mailboxes] = await Promise.all([
     db.lead.count({ where }),
     db.lead.findMany({
       where,
@@ -58,10 +70,27 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
     }),
     Promise.all(TABS.map((t) => db.lead.count({ where: byTab[t.key] }))),
     allMembers(user.tenantId),
+    prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { leadIntakeRules: true } }),
+    db.mailAccount.findMany({
+      orderBy: { createdAt: "asc" },
+      select: { id: true, email: true, autoLead: true, user: { select: { name: true } } },
+    }),
   ]);
 
+  const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
+  const ruleSummary = summarizeLeadIntakeRules(rules);
   const count = (key: (typeof TABS)[number]["key"]) => counts[TABS.findIndex((t) => t.key === key)];
-  const tabHref = (key: string) => (key === "todo" ? "/leads" : `/leads?tab=${key}`);
+  const tabHref = (key: string) => {
+    const p = new URLSearchParams();
+    if (key !== "todo") p.set("tab", key);
+    if (q) p.set("q", q);
+    if (source) p.set("source", source);
+    if (country) p.set("country", country);
+    if (owner) p.set("owner", owner);
+    if (daysRaw) p.set("days", daysRaw);
+    const qs = p.toString();
+    return qs ? `/leads?${qs}` : "/leads";
+  };
   const item = (key: (typeof TABS)[number]["key"], label: string) => (
     <Link
       key={key}
@@ -76,13 +105,24 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
     </Link>
   );
   const tabLabel = TABS.find((t) => t.key === tab)!.label;
+  const canEditRules = can(user, "lead.assign") || can(user, "settings.business");
 
   return (
     <>
       <PageHeader
         title="线索 / 询盘"
-        description="平台询盘、展会名片、网站留言都先进线索，确认有效后转为客户"
-        actions={can(user, "lead.create") ? <NewLeadButton canAssign={can(user, "lead.assign")} /> : undefined}
+        description={ruleSummary.slice(0, 2).join(" · ")}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <LeadRulesButton
+              rules={rules}
+              mailboxes={mailboxes.map((m) => ({ id: m.id, email: m.email, autoLead: m.autoLead, ownerName: m.user.name }))}
+              members={members}
+              canEdit={canEditRules}
+            />
+            {can(user, "lead.create") && <NewLeadButton canAssign={can(user, "lead.assign")} />}
+          </div>
+        }
       />
       <LeadInsights tenantId={user.tenantId} tz={user.timezone} where={byTab.all} />
       <div className="flex flex-col overflow-hidden surface lg:flex-row">
@@ -99,6 +139,7 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
             total={total}
             tab={tab}
             q={q}
+            filters={{ source, country, owner, days: daysRaw }}
             tz={user.timezone}
             members={members}
             currentUserId={user.id}
@@ -108,6 +149,7 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
               delete: can(user, "lead.delete"),
               assign: can(user, "lead.assign"),
               createOpportunity: can(user, "opportunity.create"),
+              createCustomer: can(user, "customer.create"),
             }}
             rows={rows.map((l) => ({
               id: l.id,
@@ -132,7 +174,7 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
             footer={
               <Pager
                 path="/leads"
-                filters={{ tab: tab === "todo" ? "" : tab, q }}
+                filters={{ tab: tab === "todo" ? "" : tab, q, source, country, owner, days: daysRaw }}
                 page={page}
                 pages={Math.max(1, Math.ceil(total / PAGE_SIZE))}
                 total={total}

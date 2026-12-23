@@ -3,6 +3,7 @@
 import "dotenv/config";
 import { prisma } from "@/server/db";
 import { syncMailAccount } from "@/server/mail/sync";
+import { maybeCreateLeadFromAnalyzedMail } from "@/server/mail/archive";
 import { aiConfigured, analyzeMail } from "@/server/ai";
 import { startAiModelScheduler } from "@/server/ai-model";
 import { recyclePool } from "@/server/pool";
@@ -74,6 +75,7 @@ async function analyzeNewMail() {
                 where: { id: m.id },
                 data: { aiSummary: r.summary, aiIntent: r.intent, aiPriority: r.priority, aiAnalyzedAt: new Date() },
               });
+              await maybeCreateLeadFromAnalyzedMail(m.id).catch(() => {});
             } catch (e) {
               // 失败也打上时间，避免反复重试同一封
               await prisma.mailMessage.update({ where: { id: m.id }, data: { aiAnalyzedAt: new Date() } });

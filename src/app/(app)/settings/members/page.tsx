@@ -33,6 +33,7 @@ export default async function MembersPage() {
           name: m.name,
           email: m.email,
           phone: m.phone,
+          avatarUrl: m.avatarUrl,
           isOwner: m.isOwner,
           active: m.status === "ACTIVE",
           departmentId: m.departmentId,

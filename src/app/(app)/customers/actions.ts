@@ -21,6 +21,7 @@ import { deleteCustomers, releaseCustomers, transferCustomers } from "@/server/c
 
 export type { DuplicateHit };
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
+import { normalizeAvatarUrl } from "@/lib/avatar";
 import { dayRange, extractDomain, normalizeCompanyName, normalizeGrade, parseLocalInput } from "@/lib/crm";
 import type { Permission } from "@/lib/permissions";
 
@@ -54,6 +55,7 @@ export async function checkDuplicateAction(input: {
 const customerSchema = z.object({
   name: z.string().trim().max(200).optional().default(""),
   grade: opt.transform((v) => normalizeGrade(v)),
+  avatarUrl: opt.transform((v) => normalizeAvatarUrl(v)),
   companyPending: z.string().optional().transform((v) => v === "on" || v === "true" || v === "1"),
   country: opt,
   website: opt,
@@ -182,6 +184,7 @@ export async function createCustomerAction(_p: ActionState, fd: FormData): Promi
 const CUSTOMER_FIELD_LABELS: Record<string, string> = {
   name: "名称",
   grade: "等级",
+  avatarUrl: "头像",
   companyPending: "待补公司",
   country: "国家",
   website: "网站",
@@ -221,7 +224,11 @@ export async function updateCustomerAction(_p: ActionState, fd: FormData): Promi
       : `pending:${randomUUID().slice(0, 8)}:${normalizeCompanyName(resolvedName)}`
     : normalizeCompanyName(resolvedName);
 
-  const nextData = { ...data, name: resolvedName };
+  const nextData = {
+    ...data,
+    name: resolvedName,
+    ...(fd.has("avatarUrl") ? {} : { avatarUrl: found.customer.avatarUrl }),
+  };
   await tenantDb(user.tenantId).customer.updateMany({
     where: { id },
     data: {
@@ -261,6 +268,23 @@ export async function setStarAction(id: string, star: number): Promise<ActionSta
   await tenantDb(user.tenantId).customer.updateMany({ where: { id }, data: { star: Math.max(0, Math.min(5, star)) } });
   revalidateCustomers(id);
   return { ok: true };
+}
+
+export async function setCustomerAvatarAction(id: string, avatarUrl: string | null): Promise<ActionState> {
+  const user = await requireUser();
+  const found = await getCustomerForUser(user, id);
+  if (!found?.access.edit) return denied();
+  const safe = normalizeAvatarUrl(avatarUrl);
+  await tenantDb(user.tenantId).customer.updateMany({ where: { id }, data: { avatarUrl: safe } });
+  await audit(user, {
+    action: "update",
+    entity: "customer",
+    entityId: id,
+    entityName: found.customer.name,
+    summary: safe ? `更新了客户「${found.customer.name}」的头像` : `移除了客户「${found.customer.name}」的头像`,
+  });
+  revalidateCustomers(id);
+  return { ok: true, message: safe ? "客户头像已更新" : "已恢复默认头像" };
 }
 
 export async function deleteCustomerAction(id: string): Promise<ActionState> {

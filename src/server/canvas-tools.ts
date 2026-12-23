@@ -8,7 +8,9 @@ import { getObject } from "@/server/storage";
 import { MAIL_INTENTS, MAIL_PRIORITIES } from "@/server/ai";
 import { quotationShareUrl } from "@/server/share";
 import { countryName, dayRange, followMethodLabel, formatDateTime, LEAD_STATUSES } from "@/lib/crm";
+import { normalizeLeadIntakeRules, summarizeLeadIntakeRules } from "@/lib/lead-rules";
 import { formatAmount, orderStatus, quotationStatus } from "@/lib/docs";
+import { shipmentStatus } from "@/lib/shipping";
 
 /** AI 只读查询：给起草邮件 / 消息 / 报价单提供素材 */
 
@@ -41,6 +43,9 @@ export async function customerContext(user: CurrentUser, customerId: string) {
     customer: {
       customerId: c.id,
       name: c.name,
+      grade: c.grade,
+      avatarUrl: c.avatarUrl,
+      companyPending: c.companyPending,
       country: c.country,
       website: c.website,
       address: c.address,
@@ -59,10 +64,12 @@ export async function customerContext(user: CurrentUser, customerId: string) {
     contacts: contacts.map((x) => ({
       contactId: x.id,
       name: x.name,
+      nickname: x.nickname,
       title: x.title,
       email: x.email,
       phone: x.phone,
       whatsapp: x.whatsapp,
+      wechat: x.wechat,
       primary: x.isPrimary,
     })),
     activities: acts.map((a) => ({
@@ -206,6 +213,31 @@ export async function pageContext(user: CurrentUser, page: string): Promise<stri
         `正在看报价单 ${q.no}（quotationId=${q.id}），客户「${q.customer.name}」（customerId=${q.customerId}），金额 ${formatAmount(q.total.toString(), q.currency)}，状态 ${quotationStatus(q.status).label}。`,
       );
   }
+  const order = path.match(/^\/orders\/([^/]+)$/)?.[1];
+  if (order && can(user, "order.view")) {
+    const o = await db.order.findFirst({
+      where: { AND: [await docScopeWhere(user), { id: order }] },
+      include: { customer: { select: { name: true } } },
+    });
+    if (o)
+      lines.push(
+        `正在看订单 ${o.no}（orderId=${o.id}），客户「${o.customer.name}」（customerId=${o.customerId}），金额 ${formatAmount(o.total.toString(), o.currency)}，已收 ${formatAmount(o.paidAmount.toString(), o.currency)}，状态 ${orderStatus(o.status).label}。`,
+      );
+  }
+  const prod = path.match(/^\/products\/([^/]+)$/)?.[1];
+  if (prod) {
+    const p = await db.product.findFirst({ where: { id: prod }, select: { id: true, sku: true, name: true, price: true, currency: true } });
+    if (p) lines.push(`正在看产品「${p.name}」（productId=${p.id}，SKU=${p.sku}，价格 ${Number(p.price)} ${p.currency}）。`);
+  }
+  if (path === "/leads") lines.push("正在看线索 / 询盘管理页（支持查看、批量管理、修改线索入池范围与条件）。");
+  if (path === "/customers/pool") lines.push("正在看公海客户页（可用 list_customers(inPool=true) 查看公海客户并领取）。");
+  if (path === "/settings/profile") lines.push("正在看个人资料页（可用 update_profile 或 avatar_card 修改姓名、手机、头像）。");
+  if (path === "/opportunities") lines.push("正在看商机看板页。");
+  if (path === "/shipments") lines.push("正在看出运物流页。");
+  if (path === "/payments") lines.push("正在看回款管理页。");
+  if (path === "/approvals") lines.push("正在看审批中心页。");
+  if (path === "/inbox") lines.push("正在看社媒私信收件箱页。");
+  if (path === "/doc") lines.push("正在看外贸单据工作台。");
   return lines.join("\n");
 }
 
@@ -449,18 +481,24 @@ export async function waImage(user: CurrentUser, messageId: string): Promise<{ u
 
 // ── 客户、线索、商机、订单 ──
 
-export async function listCustomers(user: CurrentUser, a: { query?: string; country?: string; idleDays?: number; minStar?: number; sort?: string }) {
-  if (!can(user, "customer.view")) return { error: "没有查看客户的权限" };
+export async function listCustomers(
+  user: CurrentUser,
+  a: { query?: string; country?: string; idleDays?: number; minStar?: number; grade?: string; inPool?: boolean; sort?: string; limit?: number },
+) {
+  if (a.inPool ? !can(user, "pool.view") : !can(user, "customer.view")) return { error: "没有查看客户的权限" };
   const db = tenantDb(user.tenantId);
   const q = (a.query ?? "").trim().slice(0, 60);
   const has = { contains: q, mode: "insensitive" as const };
   const idle = Number(a.idleDays) || 0;
+  const take = Math.min(30, Math.max(1, Number(a.limit) || 15));
+  const grade = a.grade ? a.grade.trim().toUpperCase() : "";
   const rows = await db.customer.findMany({
     where: {
       AND: [
-        await ownedWhere(user),
+        a.inPool ? { ownerId: null } : await ownedWhere(user),
         q ? { OR: [{ name: has }, { domain: has }, { mainProducts: has }, { tags: { has: q } }] } : {},
         a.country ? { country: a.country.toUpperCase().slice(0, 2) } : {},
+        grade ? { grade } : {},
         idle > 0 ? { OR: [{ lastContactAt: null }, { lastContactAt: { lt: new Date(Date.now() - idle * 86_400_000) } }] } : {},
         Number(a.minStar) > 0 ? { star: { gte: Number(a.minStar) } } : {},
       ],
@@ -473,10 +511,12 @@ export async function listCustomers(user: CurrentUser, a: { query?: string; coun
           : a.sort === "new"
             ? { createdAt: "desc" }
             : { lastContactAt: { sort: "desc", nulls: "last" } },
-    take: 15,
+    take,
     select: {
       id: true,
       name: true,
+      grade: true,
+      avatarUrl: true,
       country: true,
       star: true,
       lastContactAt: true,
@@ -491,10 +531,12 @@ export async function listCustomers(user: CurrentUser, a: { query?: string; coun
       customerId: c.id,
       href: `/customers/${c.id}`,
       name: c.name,
+      grade: c.grade,
+      avatarUrl: c.avatarUrl,
       country: c.country ? countryName(c.country) : null,
       star: c.star,
       status: c.status?.name ?? null,
-      owner: c.owner?.name ?? null,
+      owner: c.owner?.name ?? "公海",
       lastContact: c.lastContactAt ? formatDateTime(c.lastContactAt, user.timezone) : "从未联系",
       nextFollow: c.nextFollowAt ? formatDateTime(c.nextFollowAt, user.timezone) : null,
       products: c.mainProducts ? clip(c.mainProducts, 60) : null,
@@ -502,27 +544,37 @@ export async function listCustomers(user: CurrentUser, a: { query?: string; coun
   };
 }
 
-export async function listLeads(user: CurrentUser, a: { status?: string; query?: string }) {
+export async function listLeads(
+  user: CurrentUser,
+  a: { status?: string; query?: string; source?: string; country?: string; unassigned?: boolean; days?: number; limit?: number },
+) {
   if (!can(user, "lead.view")) return { error: "没有查看线索的权限" };
   const ids = await scopeOwnerIds(user);
   const q = (a.query ?? "").trim().slice(0, 60);
   const has = { contains: q, mode: "insensitive" as const };
   const status = LEAD_STATUSES.some((s) => s.value === a.status) ? a.status : undefined;
+  const days = Number(a.days) || 0;
+  const take = Math.min(30, Math.max(1, Number(a.limit) || 15));
   const rows = await tenantDb(user.tenantId).lead.findMany({
     where: {
       AND: [
-        ids ? { OR: [{ ownerId: { in: ids } }, { ownerId: null }] } : {},
+        a.unassigned ? { ownerId: null } : ids ? { OR: [{ ownerId: { in: ids } }, { ownerId: null }] } : {},
         status ? { status: status as never } : { status: { in: ["NEW", "QUALIFYING", "CONTACTED"] } },
+        a.source ? { source: a.source } : {},
+        a.country ? { country: a.country.toUpperCase().slice(0, 2) } : {},
+        days > 0 ? { createdAt: { gte: new Date(Date.now() - days * 86_400_000) } } : {},
         q ? { OR: [{ companyName: has }, { contactName: has }, { email: has }, { products: has }, { inquiry: has }] } : {},
       ],
     },
     orderBy: { createdAt: "desc" },
-    take: 15,
+    take,
     select: {
       id: true,
       companyName: true,
       contactName: true,
       email: true,
+      phone: true,
+      whatsapp: true,
       country: true,
       source: true,
       products: true,
@@ -539,6 +591,8 @@ export async function listLeads(user: CurrentUser, a: { status?: string; query?:
       company: l.companyName,
       contact: l.contactName,
       email: l.email,
+      phone: l.phone,
+      whatsapp: l.whatsapp,
       country: l.country ? countryName(l.country) : null,
       source: l.source,
       products: l.products ? clip(l.products, 80) : null,
@@ -637,6 +691,276 @@ export async function listOrders(user: CurrentUser, a: { status?: string; custom
       unpaid: due > 0.009 ? formatAmount(due, o.currency) : null,
       date: formatDateTime(o.orderDate, user.timezone).slice(0, 10),
       delivery: o.deliveryDate ? formatDateTime(o.deliveryDate, user.timezone).slice(0, 10) : null,
+    })),
+  };
+}
+
+// ── 全局 CRM 详情与扩展查询（覆盖出运、回款、审批、社媒私信、外贸单据、线索入池规则、系统配置） ──
+
+export async function getLeadIntakeRulesTool(user: CurrentUser) {
+  const db = tenantDb(user.tenantId);
+  const [tenant, mailboxes] = await Promise.all([
+    prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { leadIntakeRules: true } }),
+    db.mailAccount.findMany({ select: { id: true, email: true, autoLead: true, user: { select: { name: true } } } }),
+  ]);
+  const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
+  return {
+    rules,
+    summary: summarizeLeadIntakeRules(rules),
+    mailboxes: mailboxes.map((m) => ({ mailboxId: m.id, email: m.email, autoLead: m.autoLead, owner: m.user.name })),
+  };
+}
+
+export async function getCrmWorkspaceContext(user: CurrentUser) {
+  const db = tenantDb(user.tenantId);
+  const [tenant, profile, statuses, groups, stages, members] = await Promise.all([
+    prisma.tenant.findUnique({
+      where: { id: user.tenantId },
+      select: {
+        name: true,
+        defaultCurrency: true,
+        timezone: true,
+        poolRecycleDays: true,
+        poolDailyClaimLimit: true,
+        privateCustomerLimit: true,
+        leadIntakeRules: true,
+      },
+    }),
+    prisma.user.findUnique({ where: { id: user.id }, select: { name: true, email: true, phone: true, avatarUrl: true } }),
+    db.customerStatus.findMany({ orderBy: { sort: "asc" }, select: { id: true, name: true } }),
+    db.customerGroup.findMany({ orderBy: { sort: "asc" }, select: { id: true, name: true } }),
+    db.stage.findMany({ orderBy: { sort: "asc" }, select: { id: true, name: true, probability: true, kind: true } }),
+    db.user.findMany({ where: { status: "ACTIVE" }, select: { id: true, name: true, role: { select: { name: true } } }, take: 50 }),
+  ]);
+  return {
+    me: {
+      userId: user.id,
+      name: profile?.name ?? user.name,
+      email: profile?.email ?? user.email,
+      phone: profile?.phone ?? null,
+      avatarUrl: profile?.avatarUrl ?? null,
+      role: user.roleName,
+      isOwner: user.isOwner,
+    },
+    company: tenant
+      ? {
+          name: tenant.name,
+          defaultCurrency: tenant.defaultCurrency,
+          timezone: tenant.timezone,
+          poolRecycleDays: tenant.poolRecycleDays,
+          poolDailyClaimLimit: tenant.poolDailyClaimLimit,
+          privateCustomerLimit: tenant.privateCustomerLimit,
+          leadIntakeSummary: summarizeLeadIntakeRules(normalizeLeadIntakeRules(tenant.leadIntakeRules)),
+        }
+      : null,
+    customerStatuses: statuses.map((s) => s.name),
+    customerGroups: groups.map((g) => g.name),
+    opportunityStages: stages.map((s) => ({ stageId: s.id, name: s.name, probability: s.probability, kind: s.kind })),
+    members: members.map((m) => ({ userId: m.id, name: m.name, role: m.role.name })),
+  };
+}
+
+export async function getQuotationDetail(user: CurrentUser, quotationId: string) {
+  if (!can(user, "quotation.view")) return { error: "没有查看报价单的权限" };
+  const q = await tenantDb(user.tenantId).quotation.findFirst({
+    where: { AND: [await docScopeWhere(user), { id: quotationId }] },
+    include: { customer: { select: { id: true, name: true } }, items: { orderBy: { sort: "asc" } } },
+  });
+  if (!q) return { error: "报价单不存在或没有权限" };
+  return {
+    quotationId: q.id,
+    no: q.no,
+    href: `/quotations/${q.id}`,
+    customer: q.customer.name,
+    customerId: q.customerId,
+    status: quotationStatus(q.status).label,
+    currency: q.currency,
+    tradeTerm: q.tradeTerm,
+    port: q.port,
+    paymentTerm: q.paymentTerm,
+    total: formatAmount(q.total.toString(), q.currency),
+    shareUrl: quotationShareUrl(q.id),
+    items: q.items.map((i) => ({
+      sku: i.sku,
+      name: i.name,
+      spec: clip(i.spec, 120),
+      qty: Number(i.quantity),
+      unit: i.unit,
+      unitPrice: Number(i.unitPrice),
+      amount: Number(i.amount),
+    })),
+    remark: q.remark,
+  };
+}
+
+export async function getOrderDetail(user: CurrentUser, orderId: string) {
+  if (!can(user, "order.view")) return { error: "没有查看订单的权限" };
+  const o = await tenantDb(user.tenantId).order.findFirst({
+    where: { AND: [await docScopeWhere(user), { id: orderId }] },
+    include: {
+      customer: { select: { id: true, name: true } },
+      items: { orderBy: { sort: "asc" } },
+      payments: { orderBy: { receivedAt: "desc" } },
+      shipments: { orderBy: { createdAt: "desc" } },
+    },
+  });
+  if (!o) return { error: "订单不存在或没有权限" };
+  return {
+    orderId: o.id,
+    no: o.no,
+    href: `/orders/${o.id}`,
+    customer: o.customer.name,
+    customerId: o.customerId,
+    status: orderStatus(o.status).label,
+    currency: o.currency,
+    total: formatAmount(o.total.toString(), o.currency),
+    paid: formatAmount(o.paidAmount.toString(), o.currency),
+    unpaid: formatAmount(Math.max(0, Number(o.total) - Number(o.paidAmount)), o.currency),
+    deliveryDate: o.deliveryDate ? formatDateTime(o.deliveryDate, user.timezone).slice(0, 10) : null,
+    items: o.items.map((i) => ({ name: i.name, qty: Number(i.quantity), unit: i.unit, unitPrice: Number(i.unitPrice), amount: Number(i.amount) })),
+    payments: o.payments.map((p) => ({
+      paymentId: p.id,
+      no: p.no,
+      amount: formatAmount(p.amount.toString(), o.currency),
+      date: formatDateTime(p.receivedAt, user.timezone).slice(0, 10),
+      method: p.method,
+    })),
+    shipments: o.shipments.map((s) => ({
+      shipmentId: s.id,
+      no: s.no,
+      mode: s.mode,
+      status: shipmentStatus(s.status).label,
+      blNo: s.blNo,
+      trackingNo: s.trackingNo,
+      etd: s.etd ? formatDateTime(s.etd, user.timezone).slice(0, 10) : null,
+      eta: s.eta ? formatDateTime(s.eta, user.timezone).slice(0, 10) : null,
+    })),
+  };
+}
+
+export async function listShipments(user: CurrentUser, a: { orderId?: string; status?: string }) {
+  if (!can(user, "order.view")) return { error: "没有查看出运的权限" };
+  const rows = await tenantDb(user.tenantId).shipment.findMany({
+    where: {
+      order: await docScopeWhere(user),
+      ...(a.orderId ? { orderId: a.orderId } : {}),
+      ...(a.status ? { status: a.status.toUpperCase() as never } : {}),
+    },
+    orderBy: { updatedAt: "desc" },
+    take: 15,
+    include: { order: { select: { id: true, no: true, customer: { select: { name: true } } } } },
+  });
+  return {
+    shipments: rows.map((s) => ({
+      shipmentId: s.id,
+      no: s.no,
+      href: `/orders/${s.order.id}`,
+      orderNo: s.order.no,
+      customer: s.order.customer.name,
+      mode: s.mode,
+      status: shipmentStatus(s.status).label,
+      blNo: s.blNo,
+      trackingNo: s.trackingNo,
+      etd: s.etd ? formatDateTime(s.etd, user.timezone).slice(0, 10) : null,
+      eta: s.eta ? formatDateTime(s.eta, user.timezone).slice(0, 10) : null,
+    })),
+  };
+}
+
+export async function listPayments(user: CurrentUser, a: { orderId?: string }) {
+  if (!can(user, "order.view")) return { error: "没有查看回款的权限" };
+  const rows = await tenantDb(user.tenantId).orderPayment.findMany({
+    where: { order: await docScopeWhere(user), ...(a.orderId ? { orderId: a.orderId } : {}) },
+    orderBy: { receivedAt: "desc" },
+    take: 15,
+    include: { order: { select: { id: true, no: true, currency: true, customer: { select: { name: true } } } } },
+  });
+  return {
+    payments: rows.map((p) => ({
+      paymentId: p.id,
+      no: p.no,
+      href: `/orders/${p.order.id}`,
+      orderNo: p.order.no,
+      customer: p.order.customer.name,
+      amount: formatAmount(p.amount.toString(), p.order.currency),
+      method: p.method,
+      payer: p.payer,
+      date: formatDateTime(p.receivedAt, user.timezone).slice(0, 10),
+    })),
+  };
+}
+
+export async function listApprovals(user: CurrentUser, a: { status?: string }) {
+  const status = a.status === "APPROVED" || a.status === "REJECTED" ? a.status : "PENDING";
+  const canReview = can(user, "approval.review");
+  const db = tenantDb(user.tenantId);
+  const rows = await db.approvalRequest.findMany({
+    where: { status, ...(canReview ? {} : { requesterId: user.id }) },
+    orderBy: { createdAt: "desc" },
+    take: 15,
+  });
+  const reqIds = [...new Set(rows.map((r) => r.requesterId))];
+  const users = reqIds.length ? await db.user.findMany({ where: { id: { in: reqIds } }, select: { id: true, name: true } }) : [];
+  const byId = new Map(users.map((u) => [u.id, u.name]));
+  return {
+    canReview,
+    approvals: rows.map((r) => ({
+      approvalId: r.id,
+      href: "/approvals",
+      kind: r.kind,
+      status: r.status,
+      title: r.title,
+      reason: r.reason,
+      requester: byId.get(r.requesterId) ?? "成员",
+      at: formatDateTime(r.createdAt, user.timezone),
+    })),
+  };
+}
+
+export async function listSocialThreads(user: CurrentUser, a: { unread?: boolean; query?: string }) {
+  const q = (a.query ?? "").trim().slice(0, 60);
+  const has = { contains: q, mode: "insensitive" as const };
+  const rows = await tenantDb(user.tenantId).socialThread.findMany({
+    where: {
+      archived: false,
+      ...(can(user, "matrix.manage") ? {} : { OR: [{ assigneeId: user.id }, { assigneeId: null }] }),
+      ...(a.unread ? { unread: { gt: 0 } } : {}),
+      ...(q ? { OR: [{ peerName: has }, { lastText: has }] } : {}),
+    },
+    orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+    take: 15,
+    include: { customer: { select: { id: true, name: true } } },
+  });
+  return {
+    threads: rows.map((t) => ({
+      threadId: t.id,
+      href: `/inbox?thread=${t.id}`,
+      platform: t.platform,
+      peer: t.peerName,
+      unread: t.unread,
+      last: clip(t.lastText, 120),
+      customer: t.customer?.name ?? null,
+      at: t.lastMessageAt ? formatDateTime(t.lastMessageAt, user.timezone) : null,
+    })),
+  };
+}
+
+export async function listTradeDocs(user: CurrentUser, a: { query?: string }) {
+  const q = (a.query ?? "").trim().slice(0, 60);
+  const has = { contains: q, mode: "insensitive" as const };
+  const rows = await tenantDb(user.tenantId).tradeDoc.findMany({
+    where: q ? { OR: [{ no: has }, { buyer: has }, { type: has }] } : {},
+    orderBy: { updatedAt: "desc" },
+    take: 15,
+  });
+  return {
+    tradeDocs: rows.map((d) => ({
+      docId: d.id,
+      href: `/doc?id=${d.id}`,
+      type: d.type,
+      no: d.no,
+      buyer: d.buyer,
+      at: formatDateTime(d.updatedAt, user.timezone),
     })),
   };
 }

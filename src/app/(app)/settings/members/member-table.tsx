@@ -12,6 +12,8 @@ import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/cr
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { NativeSelect } from "@/components/native-select";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { AvatarUpload } from "@/components/crm/avatar-upload";
+import { EntityAvatar } from "@/components/crm/entity-avatar";
 import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { saveMemberAction, setMemberStatusAction } from "../actions";
 
@@ -21,6 +23,7 @@ export type MemberRow = {
   name: string;
   email: string;
   phone: string | null;
+  avatarUrl?: string | null;
   isOwner: boolean;
   active: boolean;
   departmentId: string | null;
@@ -128,12 +131,11 @@ export function MemberTable({
               {members.map((m) => (
                 <TableRow key={m.id} className={m.active ? "" : "text-muted-foreground"}>
                   <TableCell className="pl-4 font-medium">
-                    {m.name}
-                    {m.isOwner && (
-                      <Badge variant="secondary" className="ml-2">
-                        主账号
-                      </Badge>
-                    )}
+                    <div className="flex items-center gap-2.5">
+                      <EntityAvatar src={m.avatarUrl} name={m.name} size="xs" shape="circle" />
+                      <span>{m.name}</span>
+                      {m.isOwner && <Badge variant="secondary">主账号</Badge>}
+                    </div>
                   </TableCell>
                   <TableCell>{m.email}</TableCell>
                   <TableCell>{m.departmentName ?? "—"}</TableCell>
@@ -178,6 +180,7 @@ function MemberForm({
   onDone: () => void;
 }) {
   const [state, action, pending] = useActionForm(saveMemberAction, onDone);
+  const [memberName, setMemberName] = useState(member.name ?? "");
   const isNew = !member.id;
   return (
     <form onSubmit={action}>
@@ -185,12 +188,16 @@ function MemberForm({
         <DialogTitle>{isNew ? "添加成员" : `编辑 ${member.name}`}</DialogTitle>
       </DialogHeader>
       {member.id && <input type="hidden" name="id" value={member.id} />}
-      <FieldGroup className="py-4">
+      <FieldGroup className="max-h-[70vh] overflow-y-auto py-4 pr-1">
         <FormMessage state={state} />
+        <Field>
+          <FieldLabel>头像</FieldLabel>
+          <AvatarUpload name="avatarUrl" defaultValue={member.avatarUrl} displayName={memberName} shape="circle" />
+        </Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field>
             <FieldLabel htmlFor="m-name">姓名</FieldLabel>
-            <Input id="m-name" name="name" defaultValue={member.name} required autoFocus />
+            <Input id="m-name" name="name" value={memberName} onChange={(e) => setMemberName(e.target.value)} required autoFocus />
             <FieldErrors state={state} name="name" />
           </Field>
           <Field>

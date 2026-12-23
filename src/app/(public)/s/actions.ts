@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/server/db";
 import { logActivity } from "@/server/customers";
 import { readShareToken } from "@/server/share";
+import { evaluateLeadCandidate, normalizeLeadIntakeRules, resolveLeadOwnerId } from "@/lib/lead-rules";
 import { SHARE_FORMS, type ShareFormKind } from "./forms";
 
 export type SubmitState = { ok: boolean; message?: string };
@@ -50,22 +51,32 @@ export async function submitShareFormAction(kind: ShareFormKind, token: string, 
       content,
     });
   } else if (kind === "inquiry") {
-    const lead = await prisma.lead.create({
-      data: {
-        tenantId: chat.tenantId,
-        contactName: values.name,
-        companyName: values.company ?? null,
-        email: values.email ?? null,
-        whatsapp: chat.phone ? `+${chat.phone}` : null,
-        country: null,
-        source: "WhatsApp 询价表单",
-        products: values.products ?? null,
-        inquiry: lines.join("\n"),
-        ownerId: chat.account.userId,
-        assignedAt: new Date(),
-      },
+    const tenant = await prisma.tenant.findUnique({ where: { id: chat.tenantId }, select: { leadIntakeRules: true } });
+    const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
+    const verdict = evaluateLeadCandidate(rules, {
+      channel: "form",
+      email: values.email ?? null,
+      body: lines.join("\n"),
     });
-    leadId = lead.id;
+    if (verdict.allowed) {
+      const ownerId = resolveLeadOwnerId(rules, chat.account.userId);
+      const lead = await prisma.lead.create({
+        data: {
+          tenantId: chat.tenantId,
+          contactName: values.name,
+          companyName: values.company ?? null,
+          email: values.email ?? null,
+          whatsapp: chat.phone ? `+${chat.phone}` : null,
+          country: null,
+          source: "WhatsApp 询价表单",
+          products: values.products ?? null,
+          inquiry: lines.join("\n"),
+          ownerId,
+          assignedAt: ownerId ? new Date() : null,
+        },
+      });
+      leadId = lead.id;
+    }
   }
 
   await prisma.task.create({

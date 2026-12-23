@@ -63,6 +63,8 @@ model Tenant {
   approvalTransfer      Boolean  @default(false)
   /// 客户标准档案名 / 微信备注模板（空 = 默认模板：{grade}. {countryCn} {countryCode}-{company}-{contactName}-{nickname}）
   customerNameTemplate  String?
+  /// 线索 / 询盘自动入池范围与条件（JSON，见 src/lib/lead-rules.ts）
+  leadIntakeRules       Json?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
@@ -137,6 +139,8 @@ model User {
   email              String     @unique
   name               String
   phone              String?
+  /// 用户头像 URL（/api/files/... 或内置 preset:...）
+  avatarUrl          String?
   passwordHash       String
   isOwner            Boolean    @default(false)
   status             UserStatus @default(ACTIVE)
@@ -285,6 +289,8 @@ model Customer {
   nameKey         String
   /// 客户等级：S / A / B / C / D（可为空）
   grade           String?
+  /// 客户头像 / 公司 Logo URL（/api/files/... 或内置 preset:...）
+  avatarUrl       String?
   /// 暂不知道公司名（展会先加微信/联系人建档，后续补全真实公司名）
   companyPending  Boolean   @default(false)
   country         String?

@@ -286,6 +286,7 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
         id: customer.id,
         name: customer.name,
         grade: customer.grade,
+        avatarUrl: customer.avatarUrl,
         companyPending: customer.companyPending,
         country: customer.country,
         website: customer.website,

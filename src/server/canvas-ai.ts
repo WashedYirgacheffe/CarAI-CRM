@@ -27,20 +27,30 @@ import {
   type CanvasSize,
 } from "@/lib/canvas";
 import { AI_ACTION_KINDS, isAiActionKind, type ActionCard } from "@/lib/ai-actions";
+import { RICH_CARD_KINDS, sanitizeRichCard, type RichCard } from "@/lib/ai-cards";
 import { TIME_PRESETS } from "@/lib/reminders";
 import { VISUAL_KINDS, sanitizeVisual, type Visual } from "@/lib/ai-visual";
 import { FOLLOW_METHODS } from "@/lib/crm";
 import { prepareAction } from "@/server/canvas-actions";
 import {
   customerContext,
+  getCrmWorkspaceContext,
+  getLeadIntakeRulesTool,
+  getOrderDetail,
+  getQuotationDetail,
+  listApprovals,
   listCustomers,
   listLeads,
   listMail,
   listOpportunities,
   listOrders,
+  listPayments,
   listQuotations,
   listSequences,
+  listShipments,
+  listSocialThreads,
   listTasks,
+  listTradeDocs,
   listWaChats,
   pageContext,
   readMail,
@@ -71,6 +81,7 @@ export type CanvasEvent =
   | { t: "choice"; question: string; options: { label: string; detail?: string; reply: string }[] }
   | { t: "link"; label: string; href: string }
   | { t: "visual"; visual: Visual }
+  | { t: "rich_card"; card: RichCard }
   | { t: "error"; message: string }
   | { t: "action"; card: ActionCard }
   | { t: "workspace"; op: "open"; id: string; layout: CanvasLayout }
@@ -87,13 +98,21 @@ export type CanvasEvent =
 export type CanvasTurn = { role: "user" | "assistant"; content: string };
 
 /** 用户随消息发来的图片、视频（视频在浏览器里抽成几帧） */
-export type Attachment = { kind: "image" | "video" | "file"; name: string; frames: string[]; times?: number[]; duration?: number; fileId?: string };
+export type Attachment = {
+  kind: "image" | "video" | "file";
+  name: string;
+  frames: string[];
+  times?: number[];
+  duration?: number;
+  fileId?: string;
+  uploadedUrl?: string;
+};
 /** 右键「给 AI 看看」带来的页面内容 */
 export type PageSnippet = { label: string; text: string; href?: string };
 /** 用户正在预览窗里看的文件：客户资料 fileId，或 WhatsApp 文件 / 邮件附件 */
 export type Viewing = { name: string; fileId?: string; waMessageId?: string; mailId?: string; attId?: string };
 
-const MAX_STEPS = 10;
+const MAX_STEPS = 24;
 const IMAGE_URL = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const TOOLS: ToolSpec[] = [
@@ -479,16 +498,171 @@ const TOOLS: ToolSpec[] = [
   {
     type: "function",
     function: {
+      name: "plan_tasks",
+      description:
+        "多步骤或批量任务规划与进度同步（例如用户上传多张名片/多图多视频要求连续添加客户、或组合多个 CRM 操作时）。先调用它向用户展示清晰有序的执行计划，执行过程中可传相同 id 更新各步骤状态（pending/running/done/failed/skipped）。",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "计划 ID（同一计划更新进度时传相同 id，如 plan_1）" },
+          title: { type: "string", description: "计划标题，如「批量识别 5 张名片并建档」" },
+          summary: { type: "string", description: "简短说明执行顺序" },
+          steps: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                title: { type: "string" },
+                detail: { type: "string" },
+                status: { type: "string", enum: ["pending", "running", "done", "failed", "skipped"] },
+                result: { type: "string" },
+              },
+              required: ["title", "status"],
+            },
+          },
+        },
+        required: ["title", "steps"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "show_card",
+      description:
+        "在对话里展示交互式富卡片，让用户直接点选、评定、勾选、批量执行或配置！比纯文字和静态列表高效得多。支持的 kind：grade_picker（客户 S/A/B/C/D 等级与星级互动评定卡，支持单客户和批量客户，点击即落库）、select_list（可勾选的富列表卡，带头像/徽章和底部批量动作）、batch_preview（批量建档队列确认卡，上传多张名片时一张卡汇总所有待建客户/线索，支持勾选微调和一键顺序创建并在建完后评 SABCD）、entity_card（实体档案速览卡）、multi_choice（支持单选/多选复选的富选择卡）、compare_card（横向方案/客户/报价对比决策卡）、avatar_card（客户或用户头像拖动上传/裁剪/预设卡）、lead_rules_card（线索入池范围与条件可视化配置卡）、scorecard（客户背调/询盘评分卡，带一键设 SABCD）、action_grid（宫格快捷入口卡）。",
+      parameters: {
+        type: "object",
+        properties: {
+          kind: { type: "string", enum: [...RICH_CARD_KINDS] },
+          id: { type: "string" },
+          title: { type: "string" },
+          subtitle: { type: "string" },
+          question: { type: "string" },
+          mode: { type: "string", enum: ["single", "multi"] },
+          entity: { type: "string", enum: ["customer", "lead", "order", "quotation", "product", "user"] },
+          entityLabel: { type: "string" },
+          promptGrade: { type: "boolean" },
+          submitLabel: { type: "string" },
+          items: { type: "array", items: { type: "object" } },
+          actions: { type: "array", items: { type: "object" } },
+          options: { type: "array", items: { type: "object" } },
+          fields: { type: "array", items: { type: "object" } },
+          buttons: { type: "array", items: { type: "object" } },
+          columns: { type: "array", items: { type: "object" } },
+          dimensions: { type: "array", items: { type: "object" } },
+          badges: { type: "array", items: { type: "string" } },
+          risks: { type: "array", items: { type: "string" } },
+          highlights: { type: "array", items: { type: "string" } },
+          score: { type: "number" },
+          maxScore: { type: "number" },
+          verdict: { type: "string" },
+          customerId: { type: "string" },
+          customerName: { type: "string" },
+          recommendedGrade: { type: "string" },
+          avatarUrl: { type: "string" },
+          grade: { type: "string" },
+          star: { type: "number" },
+          target: { type: "string", enum: ["customer", "user"] },
+          targetId: { type: "string" },
+          targetName: { type: "string" },
+          currentAvatarUrl: { type: "string" },
+          suggestedAvatarUrl: { type: "string" },
+          rules: { type: "object" },
+        },
+        required: ["kind"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_crm_context",
+      description: "获取当前用户资料与头像、企业配置、全部客户状态、分组、商机阶段、在职成员名单和当前线索入池规则摘要。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_lead_intake_rules",
+      description: "获取当前企业的线索 / 询盘自动入池范围与条件配置，以及所有已绑定邮箱列表。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_quotation_detail",
+      description: "读取某张报价单的完整产品明细、条款、贸易术语和金额。",
+      parameters: { type: "object", properties: { quotationId: { type: "string" } }, required: ["quotationId"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_order_detail",
+      description: "读取某张订单的完整明细、回款记录、未收金额和出运批次。",
+      parameters: { type: "object", properties: { orderId: { type: "string" } }, required: ["orderId"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_shipments",
+      description: "查询出运物流批次（订舱、提单号、柜号、ETD/ETA、状态）。",
+      parameters: { type: "object", properties: { orderId: { type: "string" }, status: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_payments",
+      description: "查询订单回款收款记录。",
+      parameters: { type: "object", properties: { orderId: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_approvals",
+      description: "查询审批中心列表（默认待审批 PENDING）。",
+      parameters: { type: "object", properties: { status: { type: "string", enum: ["PENDING", "APPROVED", "REJECTED"] } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_social_threads",
+      description: "查询社媒私信收件箱（TikTok / Instagram / LinkedIn / Facebook 等平台私信）。",
+      parameters: { type: "object", properties: { unread: { type: "boolean" }, query: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_trade_docs",
+      description: "查询外贸单据工作台已创建的单据（PI / CI / PL / 合同 / 提单等）。",
+      parameters: { type: "object", properties: { query: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_customers",
-      description: "按条件找客户：关键词（公司名 / 域名 / 主营产品 / 标签）、国家、多久没联系、星级；可按最近联系、最久没联系、星级、新建排序。",
+      description: "按条件找客户（含私海和公海）：关键词、国家、S/A/B/C/D 等级、多久没联系、星级、是否在公海；可按最近联系、最久没联系、星级、新建排序。",
       parameters: {
         type: "object",
         properties: {
           query: { type: "string" },
           country: { type: "string", description: "两位国家代码，如 US、BR" },
+          grade: { type: "string", enum: ["S", "A", "B", "C", "D"] },
+          inPool: { type: "boolean", description: "true 表示查公海客户" },
           idleDays: { type: "number", description: "超过多少天没联系" },
           minStar: { type: "number", description: "最低星级 1～5" },
           sort: { type: "string", enum: ["recent", "stale", "star", "new"] },
+          limit: { type: "number", description: "最多返回条数（1～30）" },
         },
       },
     },
@@ -497,10 +671,18 @@ const TOOLS: ToolSpec[] = [
     type: "function",
     function: {
       name: "list_leads",
-      description: "询盘线索列表（默认还在跟进中的）：公司、联系人、国家、来源、想要的产品、询盘内容、负责人。",
+      description: "询盘线索列表（支持按状态、来源、国家、是否待分配、最近天数、关键词筛选）。",
       parameters: {
         type: "object",
-        properties: { status: { type: "string", enum: ["NEW", "QUALIFYING", "CONTACTED", "CONVERTED", "INVALID"] }, query: { type: "string" } },
+        properties: {
+          status: { type: "string", enum: ["NEW", "QUALIFYING", "CONTACTED", "CONVERTED", "INVALID"] },
+          source: { type: "string" },
+          country: { type: "string", description: "两位国家代码" },
+          unassigned: { type: "boolean" },
+          days: { type: "number" },
+          query: { type: "string" },
+          limit: { type: "number" },
+        },
       },
     },
   },
@@ -643,28 +825,46 @@ const ACTION_DOC = `- send_whatsapp {chatId, text}：发一条 WhatsApp 文字�
 - create_lead {companyName?, contactName?, email?, phone?, whatsapp?, country?(两位代码), source?, products?, inquiry?}：新建询盘线索。
 - enroll_sequence {sequenceId, customerIds:[...]}：把客户加进邮件营销序列（会自动群发）。
 - set_sequence_status {sequenceId, active}：启动 / 暂停营销序列。
-- create_customer {name, country?, website?, address?, source?, customerType?, mainProducts?, annualVolume?, remark?, star?, status?(状态名), group?(分组名), contactName?, contactTitle?, contactEmail?, contactPhone?, contactWhatsapp?}：新建客户（可顺带第一个联系人）。
-- update_customer {customerId, 只传要改的字段：name, country(两位代码), website, address, source, customerType, mainProducts, annualVolume, remark, appendRemark?(true=备注追加不覆盖), star(0-5), status(状态名), group(分组名), tags(整组替换) / addTags / removeTags}：改客户资料。没传的字段保持不变，传空字符串表示清空。先用 customer_context 看现在的值。
+- create_customer {name, grade?(S/A/B/C/D), avatarUrl?, companyPending?, country?, website?, address?, source?, customerType?, mainProducts?, annualVolume?, remark?, star?, status?(状态名), group?(分组名), contactName?, contactNickname?, contactTitle?, contactEmail?, contactPhone?, contactWhatsapp?, contactWechat?}：新建客户（可顺带第一个联系人、等级和头像）。
+- update_customer {customerId, 只传要改的字段：name, grade(S/A/B/C/D), avatarUrl, country(两位代码), website, address, source, customerType, mainProducts, annualVolume, remark, appendRemark?(true=备注追加不覆盖), star(0-5), status(状态名), group(分组名), tags(整组替换) / addTags / removeTags}：改客户资料。没传的字段保持不变，传空字符串表示清空。先用 customer_context 看现在的值。
+- set_customer_grade {customerId, grade(S/A/B/C/D 或空), star?(0-5)}：单独评定客户等级和星级。
+- set_customer_avatar {customerId, avatarUrl(/api/files/... 或 preset:sky 等预设，空=恢复默认)}：更换客户头像。
+- claim_customers {customerIds:[...]}：从公海领取客户。
 - delete_customer {customerId}：删除客户（联系人、跟进、报价单、订单一起删，不可恢复）。
 - transfer_customer {customerIds:[...], toUserId}：把客户转给同事（toUserId 用 search_entities 找到的 userId，也可以直接写同事名字）。
 - release_customer {customerIds:[...], reason}：放入公海。
-- save_contact {customerId, contactId?, name, title?, email?, phone?, whatsapp?, remark?, isPrimary?}：带 contactId 是修改（只传要改的），不带是新增。
+- save_contact {customerId, contactId?, name, nickname?, title?, email?, phone?, whatsapp?, wechat?, remark?, isPrimary?}：带 contactId 是修改（只传要改的），不带是新增。
 - delete_contact {contactId}：删除联系人。
 - update_lead {leadId, 只传要改的：companyName, contactName, email, phone, whatsapp, country, source, products, inquiry}：改线索。
 - set_lead_status {leadId, status: NEW|QUALIFYING|CONTACTED|INVALID, reason?(无效时必填：${LEAD_INVALID_REASONS.join("、")}), note?}。
 - convert_lead {leadId, customerName?, withOpportunity?, oppName?, amount?, currency?}：线索转客户。
 - delete_lead {leadId}：删除线索。
-- complete_task {taskId} / delete_task {taskId}：完成 / 删除日程（taskId 来自 list_tasks）。
+- claim_leads {leadIds:[...]}：批量领取待分配线索。
+- assign_leads {leadIds:[...], toUserId(或成员名)} / unassign_leads {leadIds:[...]}：批量分配线索或退回待分配池。
+- batch_set_lead_status {leadIds:[...], status: NEW|QUALIFYING|CONTACTED|INVALID, reason?, note?}：批量改线索状态。
+- batch_convert_leads {leadIds:[...], withOpportunity?}：批量将线索转为客户。
+- batch_update_leads_meta {leadIds:[...], source?, country?}：批量修改线索来源/国家。
+- batch_delete_leads {leadIds:[...]}：批量删除线索。
+- update_lead_intake_rules {mailEnabled?, formEnabled?, allowedMailboxIds?, mailIntents?, includeKeywords?, excludeKeywords?, excludeDomains?, excludeFreeMail?, minBodyLength?, allowedCountries?, defaultOwnerMode?(source_user|unassigned|fixed), defaultOwnerId?, dedupeDays?}：更新企业线索自动入池范围与条件。
+- rescan_mail_leads {days?}：按当前入池规则补扫最近 N 天未归档邮件。
+- complete_task {taskId} / snooze_task {taskId, preset} / delete_task {taskId}：完成 / 推迟 / 删除日程（taskId 来自 list_tasks）。
 - set_quotation_status {quotationId, status: ${QUOTATION_STATUSES.filter((x) => x.value !== "CONVERTED").map((x) => `${x.value}=${x.label}`).join("，")}} / delete_quotation {quotationId}。
 - set_order_status {orderId, status: ${ORDER_STATUSES.map((x) => `${x.value}=${x.label}`).join("，")}} / delete_order {orderId}。
-- move_opportunity {opportunityId, stage(阶段名)} / delete_opportunity {opportunityId}。
-- delete_product {productId}：删除产品。
+- record_payment {orderId, amount, receivedAt?(YYYY-MM-DD), method?, payer?, fee?, remark?}：为订单登记回款。
+- save_shipment {orderId, id?, mode?(sea|air|express|rail|truck), forwarder?, carrier?, bookingNo?, blNo?, containerNo?, trackingNo?, portLoading?, portDischarge?, etd?, eta?, remark?}：新建或修改出运批次。
+- set_shipment_status {shipmentId, status, at?, note?}：更新出运物流状态。
+- create_opportunity {customerId, name, amount?, currency?, stage?(阶段名), expectedCloseAt?, remark?} / update_opportunity {opportunityId, ...} / move_opportunity {opportunityId, stage(阶段名)} / delete_opportunity {opportunityId}。
+- create_product {sku, name, nameEn?, model?, spec?, unit?, price, currency?, costPrice?, moq?, hsCode?, imageUrl?, remark?} / update_product {productId, ...} / delete_product {productId}。
+- mark_mail_done {mailId, done?}：标记邮件已处理/未处理。
+- reply_social_thread {threadId, text, translate?}：回复社媒私信收件箱。
+- review_approval {approvalId, approve(true|false), note?}：同意或驳回待审批事项。
+- update_profile {name?, phone?, avatarUrl?}：修改用户本人的个人资料或头像。
 - update_file {fileId, name?, category?, note?, customerId?}：改文件名 / 分类 / 备注；带 customerId 是把文件存到这个客户的资料里（用户发来的、你生成的文件默认没归档）。
 - delete_file {fileId}：删除文件。
 - send_file_whatsapp {chatId, fileIds:[...], caption?}：用 WhatsApp 把文件（PI、CO、报价单、证书…）发给客户，caption 随第一个文件发出。用邮件发文件就用 send_email 带 fileIds。
 - save_attachment {customerId?, waMessageId | mailId+attId, category?}：把 WhatsApp 收到的文件或邮件附件存进客户资料（会话 / 邮件已关联客户时可不给 customerId）。`;
 
-const PAGES = `/marketing/new 新建营销序列；/settings/mailboxes 绑定邮箱；/settings/whatsapp 连接 WhatsApp；/settings/members 成员；/settings/roles 角色权限；/settings/company 企业信息；/settings/documents 单据设置；/settings/fields 自定义字段；/settings/pool-rules 公海规则；/settings/stages 商机阶段；/settings/profile 个人资料；/customers 客户列表；/customers/<id> 客户详情；/customers/pool 公海；/leads 询盘线索；/opportunities 商机看板；/quotations 报价单；/quotations/new 新建报价单；/orders 订单；/payments 回款；/products 产品；/mail 邮件；/mail/compose?to=<邮箱> 写邮件；/whatsapp WhatsApp；/marketing 邮件营销；/todo 待办（?view=list 清单，?view=calendar 日历）；/reports 团队数据；/settings 设置`;
+const PAGES = `/dashboard 工作台；/customers 客户列表；/customers/<id> 客户详情；/customers/pool 公海客户；/customers/contacts 联系人；/customers/suggestions 建档建议；/customers/duplicates 客户查重；/leads 线索与询盘（含入池规则与批量管理）；/opportunities 商机看板；/quotations 报价单；/quotations/new 新建报价单；/orders 订单；/orders/new 新建订单；/shipments 出运物流；/payments 回款；/products 产品库；/doc 外贸单据工作台；/mail 邮件；/mail/compose?to=<邮箱> 写邮件；/whatsapp WhatsApp；/wechat 微信工作台；/inbox 社媒私信收件箱；/social 社媒跟踪；/social/matrix 社媒矩阵；/marketing 邮件营销；/marketing/new 新建营销序列；/approvals 审批中心；/todo 待办（?view=list 清单，?view=calendar 日历）；/schedule 日程；/reports 团队数据；/settings 设置；/settings/profile 个人资料与头像；/settings/mailboxes 绑定邮箱；/settings/whatsapp 连接 WhatsApp；/settings/members 成员与头像；/settings/roles 角色权限；/settings/company 企业信息；/settings/documents 单据设置；/settings/fields 自定义字段；/settings/pool-rules 公海规则；/settings/stages 商机阶段；/settings/approvals 审批规则；/settings/memory AI 记忆`;
 
 function systemPrompt(
   user: CurrentUser,
@@ -737,7 +937,15 @@ ${ACTION_DOC}
 5b. 可视化优先：回答里只要有 3 条以上的记录（提醒、客户、报价单、会话）、多个数字或时间安排，就用 show_visual 展示（提醒 / 日程用 timeline，客户 / 报价单用 list 并带 href，如 /customers/<id>、/quotations/<id>），文字只做一两句总结。只有一两个数字时直接在文字里说。
 6. 画布上没有组件的功能（新建报价单、看订单列表、设置等）用 open_page 给跳转按钮。可用页面：${PAGES}。
 7. 起草与执行：用户让你发消息、发邮件、发报价单、做报价单、加提醒、写跟进、建线索、加入群发时，先查清楚需要的东西（search_entities → customer_context / search_products / list_quotations），再用 propose_action 起草，用户会在卡片上确认、修改或取消。同时把相关组件摆出来（如 whatsapp(l)+followups(s)）。信息不够（不知道发什么、发给谁、哪个产品、多少数量）就先问，不要乱填。起草对外内容时，交期、报价有效期、付款方式、运费、免费样品、折扣这类承诺，只能用查到的数据（报价单、产品、客户记录）或用户说过的话；没有依据就写成「[交期]」这样的方括号占位让用户补，绝不自己编。
-7b. 改数据和删除：新建 / 修改客户资料（名称、官网、国家、地址、类型、主营、星级、状态、分组、标签、备注）、增改删联系人、转移客户、放入公海、改线索、转客户、改报价单 / 订单状态、移动商机阶段、完成或删除日程、删除客户 / 线索 / 报价单 / 订单 / 商机 / 产品，你都能做：用 propose_action 起草，用户在卡片上确认后执行，权限和页面上手动操作一样，没权限时执行会提示。用户说「把官网改成 / 填上 / 更新一下 / 删掉」就直接起草，不要说你做不了；穿透或联网查到的信息（官网、国家、地址、主营等）用户想写进客户档案，就用 update_customer 一次把几项都带上。删除前用一句话说清会删掉什么。只有改权限、成员、企业设置、导出这类后台管理你不做，用 open_page 给对应页面。
+7b. 改数据和全局操控：你能够读取、编辑、操控 CRM 里几乎所有页面与模块的数据：客户档案（含 S/A/B/C/D 等级、头像、公海领取/转移/放公海）、联系人、线索（含批量领取/分配/改状态/转客户/改来源国家/删除 + 修改企业线索入池范围与条件 + 补扫邮件）、商机（新建/编辑/移动阶段/删除）、报价单、订单、出运物流、回款登记、产品库（新建/编辑/删除）、日程待办、邮件处理、社媒私信回复、审批处理、以及用户本人的个人资料与头像。全部通过 propose_action 或 show_card 交互卡片让用户确认后执行，不要说你做不了。
+7c. 富交互卡片优先（show_card）：只要涉及让用户确认、选择、评定、批量勾选或配置，优先用 show_card 而不是纯文字：
+  - 客户评级 / 刚建完客户 / 查完背调需要评判 S/A/B/C/D：用 show_card(kind="grade_picker")，支持一次对 1 个或多个客户逐个点击 S/A/B/C/D 与星级，并给出你的 recommendedGrade 和 reason。
+  - 用户要求批量管理、筛出一批线索/客户/商机/产品待勾选处理：用 show_card(kind="select_list") 展示可勾选列表卡（带头像、状态徽章和底部批量操作按钮，如 batch_convert_leads / assign_leads / batch_set_lead_status 或 prompt 续问）。
+  - 用户连续上传多张名片 / 多图多视频要求批量添加客户或线索：先用 plan_tasks 规划清晰顺序，逐张识别并 search_entities 查重，再用 show_card(kind="batch_preview", entity="customer", promptGrade=true, items=[...]) 汇总为可勾选微调的「批量建档队列卡」（用户可一键按顺序全部创建，创建完每行还能直接评 S/A/B/C/D！）；若只有 1 位客户可直接 propose_action(create_customer)（建完卡片自带 S/A/B/C/D 快捷评级条）。
+  - 更换客户或用户头像：若用户直接附带了图片（消息里带 uploadedUrl），可直接用 propose_action(set_customer_avatar / update_profile) 或 show_card(kind="avatar_card", suggestedAvatarUrl=uploadedUrl) 让用户拖动裁剪/确认；用户没发图就用 show_card(kind="avatar_card") 让用户直接在对话里拖入图片或选预设头像！
+  - 配置线索入池范围和条件：先 get_lead_intake_rules，再用 show_card(kind="lead_rules_card", rules={...}) 展示可视化配置卡让用户一键微调保存（或 propose_action update_lead_intake_rules）。
+  - 展示单个客户/订单/报价单/产品详情速览：用 show_card(kind="entity_card")；多选/带推荐项的选择用 show_card(kind="multi_choice")；对比多个客户/报价/产品方案用 show_card(kind="compare_card")；公司背调或询盘质量打分用 show_card(kind="scorecard")；提供多页面或快捷入口用 show_card(kind="action_grid")。
+7d. 连续多任务自主规划（plan_tasks）：当用户一次提出多个任务、或上传多张图片/多个视频需要按顺序完成（如「把这 5 张名片都建成客户再评 SABCD，并给重点客户加明天跟进提醒」）时，先调用 plan_tasks 列出有序步骤，按步骤依次查重、汇总、起草卡片，并同步更新 plan_tasks 各步状态为 done，不要中途漏掉任何一张图或任何一个任务！
 8. 全程只用简体中文，简短直接（一般 1～3 句）。调用工具之前不要说「我来查一下」之类的话，直接调用。可以用少量 Markdown：**加粗** 关键词、「- 」列表列要点、短小标题；不要写 Markdown 表格（要表格就用 show_visual 的 table），不要用 emoji，不要输出 id 和站内路径（要跳转就用 open_page 或 list 卡片的 href），不要复述工具返回的原始数据。
 9. 工作情景：用户说「保存 / 记住这个布局 / 存成 xx 模式」就 save_workspace（没给名字就按画布内容起一个短名字）；说「恢复 / 打开 / 切到 xx」就 open_workspace，名字对不上时用 ask_choice 让用户从已保存的情景里选。
 10. 看邮件和 WhatsApp：你能读用户自己邮箱和 WhatsApp 里的内容。「有什么新邮件 / 谁找我 / 哪些没回」→ list_mail(unread) 或 list_whatsapp_chats(unread)，结果用 show_visual 的 list 展示（href 用返回的 href），再用一两句话说最要紧的几件；「这封 / 这个客户说了什么、帮我回」→ read_mail / read_whatsapp_chat 读原文再总结或起草。WhatsApp 里的图片要看就 view_image。
@@ -969,6 +1177,17 @@ const STATUS: Record<string, (a: Record<string, unknown>) => string> = {
   list_leads: () => "正在查询盘线索…",
   list_opportunities: () => "正在查商机…",
   list_orders: () => "正在查订单…",
+  plan_tasks: () => "正在规划执行顺序…",
+  show_card: () => "正在生成交互卡片…",
+  get_crm_context: () => "正在读取系统与企业配置…",
+  get_lead_intake_rules: () => "正在读取线索入池条件…",
+  get_quotation_detail: () => "正在读取报价单明细…",
+  get_order_detail: () => "正在读取订单明细…",
+  list_shipments: () => "正在查出运物流…",
+  list_payments: () => "正在查回款记录…",
+  list_approvals: () => "正在查审批中心…",
+  list_social_threads: () => "正在看社媒私信…",
+  list_trade_docs: () => "正在查外贸单据…",
 };
 
 function siteName(url: string) {
@@ -1209,6 +1428,42 @@ async function runTool(ctx: Ctx, call: ToolCall): Promise<unknown> {
         ctx.emit({ t: "visual", visual });
         return { ok: true, note: "卡片已展示给用户，文字里不要再重复卡片里的数字明细，只说结论" };
       }
+      case "plan_tasks": {
+        const card = sanitizeRichCard({ kind: "task_plan", ...args });
+        if (typeof card === "string") return { error: card };
+        ctx.emit({ t: "rich_card", card });
+        return { ok: true, planId: card.id, note: "任务执行计划卡已展示/更新，请按计划顺序继续执行后续步骤" };
+      }
+      case "show_card": {
+        const card = sanitizeRichCard(args);
+        if (typeof card === "string") return { error: card };
+        ctx.emit({ t: "rich_card", card });
+        return { ok: true, cardId: card.id, note: "交互卡片已展示给用户，用户可直接操作；文字只做简洁引导，不要重复卡片明细" };
+      }
+      case "get_crm_context":
+        return await getCrmWorkspaceContext(user);
+      case "get_lead_intake_rules":
+        return await getLeadIntakeRulesTool(user);
+      case "get_quotation_detail":
+        return await getQuotationDetail(user, String(args.quotationId ?? ""));
+      case "get_order_detail":
+        return await getOrderDetail(user, String(args.orderId ?? ""));
+      case "list_shipments":
+        return await listShipments(user, {
+          orderId: typeof args.orderId === "string" ? args.orderId : undefined,
+          status: typeof args.status === "string" ? args.status : undefined,
+        });
+      case "list_payments":
+        return await listPayments(user, { orderId: typeof args.orderId === "string" ? args.orderId : undefined });
+      case "list_approvals":
+        return await listApprovals(user, { status: typeof args.status === "string" ? args.status : undefined });
+      case "list_social_threads":
+        return await listSocialThreads(user, {
+          unread: args.unread === true,
+          query: typeof args.query === "string" ? args.query : undefined,
+        });
+      case "list_trade_docs":
+        return await listTradeDocs(user, { query: typeof args.query === "string" ? args.query : undefined });
       case "list_mail":
         return await listMail(user, {
           folder: typeof args.folder === "string" ? args.folder : undefined,
@@ -1274,14 +1529,22 @@ async function runTool(ctx: Ctx, call: ToolCall): Promise<unknown> {
         return await listCustomers(user, {
           query: typeof args.query === "string" ? args.query : undefined,
           country: typeof args.country === "string" ? args.country : undefined,
+          grade: typeof args.grade === "string" ? args.grade : undefined,
+          inPool: args.inPool === true,
           idleDays: Number(args.idleDays) || undefined,
           minStar: Number(args.minStar) || undefined,
           sort: typeof args.sort === "string" ? args.sort : undefined,
+          limit: Number(args.limit) || undefined,
         });
       case "list_leads":
         return await listLeads(user, {
           status: typeof args.status === "string" ? args.status : undefined,
+          source: typeof args.source === "string" ? args.source : undefined,
+          country: typeof args.country === "string" ? args.country : undefined,
+          unassigned: args.unassigned === true,
+          days: Number(args.days) || undefined,
           query: typeof args.query === "string" ? args.query : undefined,
+          limit: Number(args.limit) || undefined,
         });
       case "list_opportunities":
         return await listOpportunities(user, {
@@ -1395,7 +1658,7 @@ export async function runCanvasTurn(
         tools: TOOLS,
         // 最后一步不许再调工具，必须用文字收尾
         toolChoice: step === MAX_STEPS - 1 ? "none" : "auto",
-        maxTokens: 1500,
+        maxTokens: 3000,
         temperature: 0.3,
       })) {
         if (ev.type === "text") {
@@ -1512,26 +1775,39 @@ function userContent(
     }\n"""\n${snippet.text.slice(0, 5000)}\n"""`;
   }
   const parts: ContentPart[] = [];
-  let budget = 12;
-  for (const a of attachments.filter((x) => x.kind !== "file").slice(0, 6)) {
+  const mediaList = attachments.filter((x) => x.kind !== "file").slice(0, 20);
+  const videoCount = mediaList.filter((x) => x.kind === "video").length;
+  const maxPerVideo = videoCount >= 4 ? 3 : videoCount >= 2 ? 4 : 6;
+  let budget = 24;
+  let imgIdx = 0;
+  let vidIdx = 0;
+  for (const a of mediaList) {
     const frames = a.frames
       .filter((f) => typeof f === "string" && f.length < 2_000_000 && IMAGE_URL.test(f))
-      .slice(0, Math.min(budget, a.kind === "video" ? 8 : 1));
+      .slice(0, Math.min(budget, a.kind === "video" ? maxPerVideo : 1));
     if (!frames.length) continue;
     budget -= frames.length;
     const name = String(a.name ?? "").slice(0, 80);
     if (a.kind === "video") {
+      vidIdx++;
       parts.push({
         type: "text",
-        text: `视频「${name}」${a.duration ? `（时长约 ${Math.round(a.duration)} 秒）` : ""}，下面 ${frames.length} 张是按时间顺序抽出的画面：`,
+        text: `视频 #${vidIdx}「${name}」${a.duration ? `（时长约 ${Math.round(a.duration)} 秒）` : ""}，下面 ${frames.length} 张是按时间顺序抽出的画面：`,
       });
       frames.forEach((url, i) => {
         const t = a.times?.[i];
-        if (t != null) parts.push({ type: "text", text: `第 ${Math.round(t)} 秒：` });
+        if (t != null) parts.push({ type: "text", text: `视频 #${vidIdx} 第 ${Math.round(t)} 秒：` });
         parts.push({ type: "image_url", image_url: { url } });
       });
     } else {
-      parts.push({ type: "text", text: `图片「${name}」：` }, { type: "image_url", image_url: { url: frames[0] } });
+      imgIdx++;
+      parts.push(
+        {
+          type: "text",
+          text: `图片 #${imgIdx}「${name}」${a.uploadedUrl ? `（已保存站内地址 avatarUrl/imageUrl: ${a.uploadedUrl}）` : ""}：`,
+        },
+        { type: "image_url", image_url: { url: frames[0] } },
+      );
     }
     if (budget <= 0) break;
   }

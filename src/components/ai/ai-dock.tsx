@@ -9,7 +9,10 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { CanvasLayout } from "@/lib/canvas";
 import type { ActionCard } from "@/lib/ai-actions";
+import { richCardSummary, type RichCard } from "@/lib/ai-cards";
 import { ActionCardView, cardSummary, type CardState } from "@/components/dashboard/canvas/action-card";
+import { runAiActionAction } from "@/app/(app)/dashboard/ai-actions";
+import { RichCardView } from "./rich-cards";
 import { applyLayout, applyWorkspace, canvasOnPage, canvasSnapshot, type WorkspaceEvent } from "./canvas-bridge";
 import { AgentAvatar, type AgentState } from "@/components/agentes/agent-avatar";
 import { PixelSpinner } from "@/components/agentes/pixel-spinner";
@@ -53,6 +56,8 @@ type AssistantTurn = {
   cards: CardState[];
   /** 对话里的可视化卡片（旧记录没有） */
   visuals?: Visual[];
+  /** 对话里的富交互卡片（等级评定、批量建档、任务计划、可勾选列表等） */
+  richCards?: RichCard[];
   /** 不在工作台时 AI 摆了组件：给一个「到工作台查看」 */
   canvas?: boolean;
   /** 本步开始时的文字长度，丢弃过渡话时截回这里 */
@@ -89,6 +94,7 @@ type StreamEvent =
   | ({ t: "choice" } & Choice)
   | { t: "link"; label: string; href: string }
   | { t: "visual"; visual: Visual }
+  | { t: "rich_card"; card: RichCard }
   | { t: "error"; message: string }
   | { t: "action"; card: ActionCard }
   | { t: "sources"; items: Source[] }
@@ -103,14 +109,16 @@ type StreamEvent =
 const MAX_TURNS = 30;
 
 function suggestionsFor(path: string, sp: URLSearchParams) {
-  if (/^\/customers\/[^/]+$/.test(path)) return ["总结这个客户的近况", "给这个客户起草一封跟进邮件", "明天上午提醒我跟进这个客户"];
+  if (/^\/customers\/[^/]+$/.test(path))
+    return ["总结这个客户的近况并评定 SABCD", "给这个客户设置头像", "给这个客户起草一封跟进邮件", "明天上午提醒我跟进这个客户"];
   if (path === "/mail" && sp.get("id")) return ["帮我起草这封邮件的回复", "把发件人建成线索", "后天提醒我处理这封邮件"];
   if (path.startsWith("/quotations")) return ["最近的报价单哪些还没成交", "给 Acme 做一份报价单"];
   if (path.startsWith("/marketing")) return ["我有哪些营销序列", "把最近的询盘客户加入序列"];
   if (path.startsWith("/mail")) return ["有哪些未读邮件要先处理", "总结一下这周的询盘邮件", "最近谁问过价格"];
   if (path.startsWith("/whatsapp")) return ["WhatsApp 上谁还在等我回复", "总结一下今天的 WhatsApp 对话", "看看客户发来的图片是什么"];
-  if (path.startsWith("/leads")) return ["哪些询盘还没人跟进", "联网查一下最新询盘公司的背景"];
-  return ["今天有哪些事要处理", "有哪些未读邮件和 WhatsApp", "团队本月业绩怎么样", "联网查一下最近的汽车出口行情"];
+  if (path.startsWith("/leads"))
+    return ["把待分配线索列出来方便我批量勾选处理", "查看并调整线索自动入池范围与条件", "联网查一下最新询盘公司的背景"];
+  return ["今天有哪些事要处理", "给最近新加的客户评一下 SABCD 等级", "有哪些未读邮件和 WhatsApp", "团队本月业绩怎么样"];
 }
 
 /** 把一轮回复压成给模型看的历史（选项里的 reply 带着 id，下一轮要用） */
@@ -128,6 +136,7 @@ function historyOf(turns: Turn[]) {
     const parts = [t.text.trim()];
     if (t.choice) parts.push(`（我问了：${t.choice.question}；选项：${t.choice.options.map((o) => `${o.label} → ${o.reply}`).join("；")}）`);
     for (const v of t.visuals ?? []) parts.push(visualSummary(v));
+    for (const rc of t.richCards ?? []) parts.push(richCardSummary(rc));
     for (const c of t.cards) parts.push(cardSummary(c));
     for (const f of t.files ?? []) parts.push(`（生成了文件「${f.name}」fileId: ${f.id}）`);
     if (t.links.length) parts.push(`（给了跳转按钮：${t.links.map((l) => `${l.label} ${l.href}`).join("，")}）`);
@@ -495,6 +504,7 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
           mark: 0,
           cards: [],
           visuals: [],
+          richCards: [],
           steps: [],
           startedAt: Date.now(),
         },
@@ -520,7 +530,15 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
           onCanvas: canvasOnPage() && !isStageTabs(),
           narrow: !window.matchMedia("(min-width: 768px)").matches,
           name: prefs.name,
-          attachments: media.map((m) => ({ kind: m.kind, name: m.name, frames: m.frames, times: m.times, duration: m.duration, fileId: m.fileId })),
+          attachments: media.map((m) => ({
+            kind: m.kind,
+            name: m.name,
+            frames: m.frames,
+            times: m.times,
+            duration: m.duration,
+            fileId: m.fileId,
+            uploadedUrl: m.uploadedUrl,
+          })),
           snippet: look ?? undefined,
           threadId,
           viewing: getFileSlot().viewing ?? undefined,
@@ -562,6 +580,13 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
             if (!here || tabs) patchLast(() => ({ canvas: true }));
             if (tabs) setStagePane("chat", true);
           } else if (e.t === "visual") patchLast((t) => ({ visuals: [...(t.visuals ?? []), e.visual], status: null }));
+          else if (e.t === "rich_card")
+            patchLast((t) => {
+              const prev = t.richCards ?? [];
+              const idx = prev.findIndex((c) => c.id === e.card.id);
+              const next = idx >= 0 ? prev.map((c, j) => (j === idx ? e.card : c)) : [...prev, e.card];
+              return { richCards: next, status: null };
+            });
           else if (e.t === "file") patchLast((t) => ({ files: [...(t.files ?? []), e.file] }))
           else if (e.t === "link") patchLast((t) => ({ links: [...t.links, { label: e.label, href: e.href }] }));
           else if (e.t === "sources") patchLast((t) => ({ sources: [...(t.sources ?? []), ...e.items].slice(0, 8) }));
@@ -584,6 +609,31 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
     setTurns((ts) =>
       ts.map((t, i) => (i === ti && t.role === "assistant" ? { ...t, cards: t.cards.map((c, j) => (j === ci ? { ...c, ...patch } : c)) } : t)),
     );
+
+  /** 一键按顺序执行某轮回复里的全部待确认安全操作卡片 */
+  const runAllCards = async (ti: number) => {
+    const turn = turnsRef.current[ti];
+    if (!turn || turn.role !== "assistant") return;
+    const targets = turn.cards
+      .map((c, ci) => ({ c, ci }))
+      .filter(({ c }) => (c.state === "pending" || c.state === "failed") && !c.card.danger && !c.card.outward);
+    if (!targets.length) return;
+    let okCount = 0;
+    for (const { c, ci } of targets) {
+      patchCard(ti, ci, { state: "running" });
+      try {
+        const r = await runAiActionAction(c.card.kind, c.params);
+        patchCard(ti, ci, { state: r.ok ? "done" : "failed", result: r });
+        if (r.ok) okCount++;
+      } catch {
+        patchCard(ti, ci, { state: "failed", result: { ok: false, message: "执行失败，请重试" } });
+      }
+    }
+    if (okCount) {
+      toast.success(`已按顺序执行完成 ${okCount} 项操作`);
+      window.dispatchEvent(new Event("crm:widgets-refresh"));
+    }
+  };
 
   /** 当前这段收进「之前的对话」 */
   const shelve = (rest: Thread[]) => (turns.length ? [{ id: threadId, turns, at: Date.now() }, ...rest] : rest).slice(0, MAX_THREADS);
@@ -784,7 +834,7 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
             </button>
           </span>
         )}
-        {files.map((f) => (
+        {files.map((f, idx) => (
           <span
             key={f.id}
             className="ac-attach group relative size-12 shrink-0 overflow-hidden rounded-[10px] border border-line bg-muted"
@@ -798,6 +848,11 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
             ) : (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={f.thumb} alt={f.name} className="size-full object-cover" />
+            )}
+            {files.length > 1 && (
+              <span className="absolute top-0.5 left-0.5 rounded bg-black/60 px-1 text-[9px] font-medium text-white tabular-nums">
+                #{idx + 1}
+              </span>
             )}
             {f.kind === "video" && (
               <span className="absolute bottom-0.5 left-0.5 flex items-center gap-0.5 rounded bg-black/60 px-1 text-[10px] text-white">
@@ -815,6 +870,11 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
             </button>
           </span>
         ))}
+        {files.length > 1 && (
+          <span className="self-end text-[11px] text-muted-foreground tabular-nums">
+            共 {files.length}/{MAX_ATTACHMENTS} 个附件
+          </span>
+        )}
         {preparing > 0 && (
           <span
             className="grid size-12 place-items-center rounded-[10px] border border-dashed border-line text-muted-foreground"
@@ -826,9 +886,11 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
       </div>
       {!input.trim() && (
         <div className="flex flex-wrap gap-1.5">
-          {(files.length
-            ? ["这是什么", "图里的文字和数字帮我整理出来", "结合客户资料，我该怎么回复"]
-            : ["这是什么，帮我解释", "总结要点", "接下来我该做什么"]
+          {(files.length > 1
+            ? ["按顺序识别这些图片/名片，批量添加客户并评 SABCD 等级", "整理这些图片和视频里的所有产品与客户信息", "把这些素材整理成线索列表"]
+            : files.length === 1
+              ? ["识别这张名片并帮我添加客户、评定 SABCD", "把这张图片设为当前客户的头像", "图里的文字和数字帮我整理出来"]
+              : ["这是什么，帮我解释", "总结要点", "接下来我该做什么"]
           ).map((q) => (
             <button
               key={q}
@@ -849,7 +911,7 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
       <input
         ref={fileRef}
         type="file"
-        accept="image/*,video/*,.pdf,.xlsx,.xls,.csv,.ods,.docx,.txt,.md,.json"
+        accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.avif,.bmp,.ico,.svg,.tif,.tiff,.heic,.heif,.mp4,.webm,.mov,.m4v,.mkv,.pdf,.xlsx,.xls,.csv,.ods,.docx,.txt,.md,.json"
         multiple
         hidden
         onChange={(e) => {
@@ -982,6 +1044,7 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
             busy={busy}
             onReply={send}
             onCard={(ci, patch) => patchCard(i, ci, patch)}
+            onRunAllCards={() => void runAllCards(i)}
             onFeedback={(v) => setFeedback(i, v)}
             onUndoMemory={(id) => undoMemory(i, id)}
             onNavigate={() => setOpen(false)}
@@ -1592,6 +1655,7 @@ function AssistantView({
   busy,
   onReply,
   onCard,
+  onRunAllCards,
   onFeedback,
   onUndoMemory,
   onNavigate,
@@ -1605,6 +1669,7 @@ function AssistantView({
   busy: boolean;
   onReply: (s: string) => void;
   onCard: (index: number, patch: Partial<CardState>) => void;
+  onRunAllCards: () => void;
   onFeedback: (v: "up" | "down" | undefined) => void;
   onUndoMemory: (id: string) => void;
   onNavigate: () => void;
@@ -1613,6 +1678,8 @@ function AssistantView({
 }) {
   const writing = !turn.done && !turn.status && !!turn.text.trim();
   const ms = turn.startedAt && turn.endedAt ? turn.endedAt - turn.startedAt : undefined;
+  const batchableCards = turn.cards.filter((c) => (c.state === "pending" || c.state === "failed") && !c.card.danger && !c.card.outward);
+  const runningAnyCard = turn.cards.some((c) => c.state === "running");
   return (
     <div className="ac-rise grid grid-cols-[24px_minmax(0,1fr)] gap-x-2.5">
       <AgentAvatar name={name} size="sm" state={state} appearance={look} reactionKey={turn.id} className="mt-px" />
@@ -1627,6 +1694,9 @@ function AssistantView({
         )}
         {turn.visuals?.map((v, vi) => (
           <VisualView key={vi} v={v} onNavigate={onNavigate} animate={!turn.done} />
+        ))}
+        {turn.richCards?.map((rc) => (
+          <RichCardView key={rc.id} card={rc} busy={busy} last={last} onReply={onReply} onNavigate={onNavigate} />
         ))}
         {turn.choice && (
           <div>
@@ -1645,6 +1715,14 @@ function AssistantView({
                 </button>
               ))}
             </div>
+          </div>
+        )}
+        {batchableCards.length >= 2 && (
+          <div className="flex max-w-[40rem] flex-wrap items-center gap-2 rounded-xl border border-brand/25 bg-brand-soft/30 px-3 py-2 text-xs">
+            <span className="font-medium text-brand-ink">本轮起草了 {batchableCards.length} 项待确认操作</span>
+            <Button size="xs" variant="brand" disabled={runningAnyCard} onClick={onRunAllCards} className="ml-auto">
+              一键顺序执行全部 ({batchableCards.length})
+            </Button>
           </div>
         )}
         {turn.cards.map((c, ci) => (

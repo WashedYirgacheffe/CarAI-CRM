@@ -1,23 +1,35 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { useActionForm } from "@/hooks/use-action-form";
-import { changePasswordAction, updateProfileAction } from "../actions";
+import { changePasswordAction, setUserAvatarAction, updateProfileAction } from "../actions";
 
-export function ProfileForm({ name, phone }: { name: string; phone: string }) {
+export function ProfileForm({ name, phone, avatarUrl }: { name: string; phone: string; avatarUrl?: string | null }) {
   const [state, action, pending] = useActionForm(updateProfileAction);
+  const [displayName, setDisplayName] = useState(name);
   return (
     <form onSubmit={action} className="surface p-6">
       <h2 className="mb-4 font-medium">基本信息</h2>
       <FieldGroup>
         <FormMessage state={state} />
         <Field>
+          <FieldLabel>头像</FieldLabel>
+          <AvatarUpload
+            name="avatarUrl"
+            defaultValue={avatarUrl}
+            displayName={displayName}
+            shape="circle"
+            onSave={(url) => setUserAvatarAction(url)}
+          />
+        </Field>
+        <Field>
           <FieldLabel htmlFor="p-name">姓名</FieldLabel>
-          <Input id="p-name" name="name" defaultValue={name} required />
+          <Input id="p-name" name="name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
           <FieldErrors state={state} name="name" />
         </Field>
         <Field>

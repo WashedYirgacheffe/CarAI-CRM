@@ -5,7 +5,20 @@ import { EmptyState } from "@/components/crm/empty-state";
 import Form from "next/form";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Ban, Hand, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Trash2, UserCheck, UserPlus, X } from "@/components/icons";
+import {
+  Ban,
+  ChevronDown,
+  Hand,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  X,
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -22,7 +35,20 @@ import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
 import { COUNTRIES, CURRENCIES, CUSTOMER_SOURCES, LEAD_INVALID_REASONS, LEAD_STATUSES, countryName, formatDate } from "@/lib/crm";
-import { assignLeadsAction, claimLeadAction, convertLeadAction, deleteLeadAction, saveLeadAction, setLeadStatusAction } from "./actions";
+import {
+  assignLeadsAction,
+  batchClaimLeadsAction,
+  batchConvertLeadsAction,
+  batchDeleteLeadsAction,
+  batchSetLeadStatusAction,
+  batchUnassignLeadsAction,
+  batchUpdateLeadsMetaAction,
+  claimLeadAction,
+  convertLeadAction,
+  deleteLeadAction,
+  saveLeadAction,
+  setLeadStatusAction,
+} from "./actions";
 
 export type LeadRow = {
   id: string;
@@ -45,8 +71,32 @@ export type LeadRow = {
   createdAt: string;
 };
 
-type Perms = { create: boolean; edit: boolean; delete: boolean; assign: boolean; createOpportunity: boolean };
-type Modal = { kind: "edit"; lead: Partial<LeadRow> } | { kind: "convert" | "invalid"; lead: LeadRow } | { kind: "assign"; ids: string[] } | null;
+type Perms = {
+  create: boolean;
+  edit: boolean;
+  delete: boolean;
+  assign: boolean;
+  createOpportunity: boolean;
+  createCustomer?: boolean;
+};
+
+type LeadFilterValues = {
+  source: string;
+  country: string;
+  owner: string;
+  days: string;
+};
+
+type Modal =
+  | { kind: "edit"; lead: Partial<LeadRow> }
+  | { kind: "convert"; lead: LeadRow }
+  | { kind: "invalid"; lead: LeadRow }
+  | { kind: "assign"; ids: string[] }
+  | { kind: "batch_invalid"; ids: string[] }
+  | { kind: "batch_meta"; ids: string[] }
+  | { kind: "batch_convert"; ids: string[] }
+  | { kind: "batch_delete"; ids: string[] }
+  | null;
 
 /** 跟进中的三个阶段，可以互相切换 */
 const PROGRESS = LEAD_STATUSES.filter(
@@ -61,6 +111,8 @@ const STATUS_STYLE: Record<LeadRow["status"], string> = {
   CONVERTED: "bg-emerald-50 text-emerald-700",
   INVALID: "bg-muted text-muted-foreground",
 };
+
+const LEAD_SOURCES = [...CUSTOMER_SOURCES, "邮件来信", "WhatsApp 询价表单"];
 
 /** 新建线索按钮（放在页面标题右侧），自带新建弹窗 */
 export function NewLeadButton({ canAssign }: { canAssign: boolean }) {
@@ -80,13 +132,13 @@ export function NewLeadButton({ canAssign }: { canAssign: boolean }) {
 }
 
 /**
- * 线索列表（卡片右栏）：工具条（标题 + 数量、批量分配、搜索）→ 表格 → footer 插槽放分页。
- * 新建线索按钮见 NewLeadButton。
+ * 线索列表（卡片右栏）：工具条（标题 + 数量、完整批量管理栏、多维筛选）→ 表格 → footer 插槽放分页。
  */
 export function LeadTable({
   rows,
   tab,
   q,
+  filters,
   tz,
   members,
   perms,
@@ -97,6 +149,7 @@ export function LeadTable({
   rows: LeadRow[];
   tab: string;
   q: string;
+  filters?: LeadFilterValues;
   tz: string;
   members: { id: string; name: string }[];
   currentUserId: string;
@@ -105,10 +158,18 @@ export function LeadTable({
   total: number;
   footer?: React.ReactNode;
 }) {
+  const router = useRouter();
   const [modal, setModal] = useState<Modal>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const ids = [...selected].filter((id) => rows.some((r) => r.id === id));
+  const [busy, setBusy] = useState(false);
+  const canBatch = perms.edit || perms.assign || perms.delete;
+  const selectedRows = rows.filter((r) => selected.has(r.id));
+  const ids = selectedRows.map((r) => r.id);
+  const hasUnassigned = selectedRows.some((r) => !r.ownerId && r.status !== "CONVERTED" && r.status !== "INVALID");
+  const hasConvertible = selectedRows.some((r) => r.status !== "CONVERTED" && r.status !== "INVALID");
+  const hasInvalid = selectedRows.some((r) => r.status === "INVALID");
   const close = () => setModal(null);
+  const clearSel = () => setSelected(new Set());
   const toggle = (id: string, v: boolean) =>
     setSelected((s) => {
       const n = new Set(s);
@@ -117,6 +178,30 @@ export function LeadTable({
       return n;
     });
   const [sheetLead, setSheetLead] = useState<LeadRow | null>(null);
+
+  async function runBatch(p: Promise<{ ok?: boolean; message?: string }>) {
+    setBusy(true);
+    const r = await runAction(p as never);
+    setBusy(false);
+    if (r.ok) clearSel();
+  }
+
+  const f = filters ?? { source: "", country: "", owner: "", days: "" };
+  const hasActiveFilter = !!(q || f.source || f.country || f.owner || f.days);
+
+  const navigateFilter = (patch: Partial<LeadFilterValues & { q: string }>) => {
+    const next = { q, ...f, ...patch };
+    const sp = new URLSearchParams();
+    if (tab !== "todo") sp.set("tab", tab);
+    if (next.q.trim()) sp.set("q", next.q.trim());
+    if (next.source) sp.set("source", next.source);
+    if (next.country) sp.set("country", next.country);
+    if (next.owner) sp.set("owner", next.owner);
+    if (next.days) sp.set("days", next.days);
+    const qs = sp.toString();
+    router.push(qs ? `/leads?${qs}` : "/leads");
+  };
+
   const menu = (l: LeadRow): MenuEntry[] => {
     const open = l.status === "NEW" || l.status === "QUALIFYING" || l.status === "CONTACTED";
     return [
@@ -187,39 +272,173 @@ export function LeadTable({
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-3 md:px-5">
-        <h2 className="mr-1 flex min-h-8 items-baseline gap-1.5 text-[15px] font-medium">
-          {title}
-          <span className="text-[13px] font-normal text-muted-foreground">
-            · <span className="tabular-nums">{total}</span> 条线索
-          </span>
-        </h2>
-        {perms.assign && ids.length > 0 && (
-          <div className="flex items-center gap-1.5 rounded-full bg-accent py-0.5 pr-1 pl-3 text-[13px] text-accent-foreground">
-            <span>
-              已选 <span className="font-medium tabular-nums">{ids.length}</span> 条
+      <div className="space-y-2.5 border-b border-border/70 px-3 py-3 md:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="mr-1 flex min-h-8 items-baseline gap-1.5 text-[15px] font-medium">
+            {title}
+            <span className="text-[13px] font-normal text-muted-foreground">
+              · <span className="tabular-nums">{total}</span> 条线索
             </span>
-            <Button variant="outline" size="xs" className="bg-card" onClick={() => setModal({ kind: "assign", ids })}>
-              分配给…
-            </Button>
-            <Button size="icon-xs" variant="ghost" onClick={() => setSelected(new Set())} aria-label="取消选择">
-              <X />
-            </Button>
-          </div>
-        )}
-        <Form action="/leads" className="ml-auto w-full sm:w-64">
-          {tab !== "todo" && <input type="hidden" name="tab" value={tab} />}
-          <div className="relative">
-            <button
-              type="submit"
-              className="absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label="搜索"
+          </h2>
+
+          {/* 完整批量操作条 */}
+          {canBatch && ids.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-accent px-2.5 py-1 text-[13px] text-accent-foreground">
+              <span className="mr-1">
+                已选 <span className="font-semibold tabular-nums">{ids.length}</span> 条
+              </span>
+              {perms.edit && hasUnassigned && (
+                <Button variant="outline" size="xs" className="bg-card" disabled={busy} onClick={() => void runBatch(batchClaimLeadsAction(ids))}>
+                  <Hand className="size-3.5" /> 批量领取
+                </Button>
+              )}
+              {perms.edit && hasConvertible && (perms.createCustomer ?? true) && (
+                <Button variant="outline" size="xs" className="bg-card" disabled={busy} onClick={() => setModal({ kind: "batch_convert", ids })}>
+                  <UserCheck className="size-3.5" /> 批量转客户
+                </Button>
+              )}
+              {perms.edit && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="xs" className="bg-card" disabled={busy}>
+                      批量改状态 <ChevronDown className="size-3" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    {PROGRESS.map((p) => (
+                      <DropdownMenuItem key={p.value} onSelect={() => void runBatch(batchSetLeadStatusAction(ids, p.value))}>
+                        改为「{p.label}」
+                      </DropdownMenuItem>
+                    ))}
+                    {hasInvalid && (
+                      <DropdownMenuItem onSelect={() => void runBatch(batchSetLeadStatusAction(ids, "NEW"))}>
+                        恢复为「新线索」
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => setModal({ kind: "batch_invalid", ids })}>批量标记无效…</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              {perms.assign && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="xs" className="bg-card" disabled={busy}>
+                      <UserPlus className="size-3.5" /> 分配 <ChevronDown className="size-3" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem onSelect={() => setModal({ kind: "assign", ids })}>批量分配给成员…</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void runBatch(batchUnassignLeadsAction(ids))}>退回「待分配」池</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              {perms.edit && (
+                <Button variant="outline" size="xs" className="bg-card" disabled={busy} onClick={() => setModal({ kind: "batch_meta", ids })}>
+                  改来源/国家
+                </Button>
+              )}
+              {perms.delete && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="border-destructive/30 bg-card text-destructive hover:bg-destructive/10"
+                  disabled={busy}
+                  onClick={() => setModal({ kind: "batch_delete", ids })}
+                >
+                  <Trash2 className="size-3.5" /> 批量删除
+                </Button>
+              )}
+              <Button size="icon-xs" variant="ghost" onClick={clearSel} aria-label="取消选择">
+                <X />
+              </Button>
+            </div>
+          )}
+
+          <Form action="/leads" className="ml-auto w-full sm:w-64">
+            {tab !== "todo" && <input type="hidden" name="tab" value={tab} />}
+            {f.source && <input type="hidden" name="source" value={f.source} />}
+            {f.country && <input type="hidden" name="country" value={f.country} />}
+            {f.owner && <input type="hidden" name="owner" value={f.owner} />}
+            {f.days && <input type="hidden" name="days" value={f.days} />}
+            <div className="relative">
+              <button
+                type="submit"
+                className="absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label="搜索"
+              >
+                <Search className="size-4" />
+              </button>
+              <Input name="q" defaultValue={q} placeholder="公司 / 联系人 / 邮箱 / 询盘内容" className="h-8 pl-8 text-[13px]" />
+            </div>
+          </Form>
+        </div>
+
+        {/* 多维范围筛选栏 */}
+        <div className="flex flex-wrap items-center gap-2">
+          <NativeSelect
+            aria-label="按来源筛选"
+            value={f.source}
+            onChange={(e) => navigateFilter({ source: e.target.value })}
+            className="h-8 w-auto min-w-28 text-xs"
+          >
+            <option value="">全部来源</option>
+            {LEAD_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            aria-label="按国家筛选"
+            value={f.country}
+            onChange={(e) => navigateFilter({ country: e.target.value })}
+            className="h-8 w-auto min-w-28 text-xs"
+          >
+            <option value="">全部国家</option>
+            {COUNTRIES.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.name}
+              </option>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            aria-label="按负责人筛选"
+            value={f.owner}
+            onChange={(e) => navigateFilter({ owner: e.target.value })}
+            className="h-8 w-auto min-w-28 text-xs"
+          >
+            <option value="">全部负责人</option>
+            <option value="__unassigned__">待分配</option>
+            {members.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            aria-label="按时间范围筛选"
+            value={f.days}
+            onChange={(e) => navigateFilter({ days: e.target.value })}
+            className="h-8 w-auto min-w-24 text-xs"
+          >
+            <option value="">全部时间</option>
+            <option value="7">近 7 天</option>
+            <option value="30">近 30 天</option>
+            <option value="90">近 90 天</option>
+          </NativeSelect>
+          {hasActiveFilter && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => navigateFilter({ q: "", source: "", country: "", owner: "", days: "" })}
+              className="text-muted-foreground"
             >
-              <Search className="size-4" />
-            </button>
-            <Input name="q" defaultValue={q} placeholder="公司 / 联系人 / 邮箱 / 询盘内容" className="h-8 pl-8 text-[13px]" />
-          </div>
-        </Form>
+              <X className="size-3" /> 清空筛选
+            </Button>
+          )}
+        </div>
       </div>
 
       <MobileList empty="没有线索">
@@ -236,7 +455,7 @@ export function LeadTable({
                 </span>
               }
               select={
-                perms.assign
+                canBatch
                   ? { checked: selected.has(l.id), onChange: (v) => toggle(l.id, v), label: "选择", selecting: selected.size > 0 }
                   : undefined
               }
@@ -299,7 +518,7 @@ export function LeadTable({
         <Table>
           <TableHeader>
             <TableRow>
-              {perms.assign && (
+              {canBatch && (
                 <TableHead className="w-10">
                   <Checkbox
                     aria-label="全选"
@@ -328,20 +547,13 @@ export function LeadTable({
             {rows.map((l) => {
               const open = l.status === "NEW" || l.status === "QUALIFYING" || l.status === "CONTACTED";
               return (
-                <TableRow key={l.id}>
-                  {perms.assign && (
+                <TableRow key={l.id} data-state={selected.has(l.id) ? "selected" : undefined}>
+                  {canBatch && (
                     <TableCell>
                       <Checkbox
                         aria-label="选择"
                         checked={selected.has(l.id)}
-                        onCheckedChange={(v) =>
-                          setSelected((s) => {
-                            const n = new Set(s);
-                            if (v) n.add(l.id);
-                            else n.delete(l.id);
-                            return n;
-                          })
-                        }
+                        onCheckedChange={(v) => toggle(l.id, !!v)}
                       />
                     </TableCell>
                   )}
@@ -394,7 +606,44 @@ export function LeadTable({
               members={members}
               onDone={() => {
                 close();
-                setSelected(new Set());
+                clearSel();
+              }}
+            />
+          )}
+          {modal?.kind === "batch_invalid" && (
+            <BatchInvalidForm
+              ids={modal.ids}
+              onDone={() => {
+                close();
+                clearSel();
+              }}
+            />
+          )}
+          {modal?.kind === "batch_meta" && (
+            <BatchMetaForm
+              ids={modal.ids}
+              onDone={() => {
+                close();
+                clearSel();
+              }}
+            />
+          )}
+          {modal?.kind === "batch_convert" && (
+            <BatchConvertForm
+              ids={modal.ids}
+              canOpp={perms.createOpportunity}
+              onDone={() => {
+                close();
+                clearSel();
+              }}
+            />
+          )}
+          {modal?.kind === "batch_delete" && (
+            <BatchDeleteForm
+              ids={modal.ids}
+              onDone={() => {
+                close();
+                clearSel();
               }}
             />
           )}
@@ -452,7 +701,7 @@ function LeadForm({ lead, canAssign, onDone }: { lead: Partial<LeadRow>; canAssi
             <FieldLabel htmlFor="l-source">来源</FieldLabel>
             <NativeSelect id="l-source" name="source" defaultValue={lead.source ?? ""}>
               <option value="">未填写</option>
-              {CUSTOMER_SOURCES.map((s) => (
+              {LEAD_SOURCES.map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </NativeSelect>
@@ -585,6 +834,174 @@ function InvalidForm({ lead, onDone }: { lead: LeadRow; onDone: () => void }) {
         </Button>
         <Button type="submit" variant="destructive" disabled={busy || !why}>
           确定
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function BatchInvalidForm({ ids, onDone }: { ids: string[]; onDone: () => void }) {
+  const [why, setWhy] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const r = await runAction(batchSetLeadStatusAction(ids, "INVALID", { reason: why, note }));
+        setBusy(false);
+        if (r.ok) onDone();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>批量标记 {ids.length} 条线索为无效</DialogTitle>
+        <DialogDescription>已转为客户的线索会自动跳过。</DialogDescription>
+      </DialogHeader>
+      <FieldGroup className="gap-4 py-4">
+        <Field>
+          <FieldLabel htmlFor="binv-why">无效原因</FieldLabel>
+          <NativeSelect id="binv-why" value={why} onChange={(e) => setWhy(e.target.value)} required>
+            <option value="">请选择</option>
+            {LEAD_INVALID_REASONS.map((r) => (
+              <option key={r}>{r}</option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="binv-note">补充说明（选填）</FieldLabel>
+          <Textarea id="binv-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={500} />
+        </Field>
+      </FieldGroup>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onDone}>
+          取消
+        </Button>
+        <Button type="submit" variant="destructive" disabled={busy || !why}>
+          {busy ? "处理中…" : "确认标记无效"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function BatchMetaForm({ ids, onDone }: { ids: string[]; onDone: () => void }) {
+  const [source, setSource] = useState("");
+  const [country, setCountry] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const patch: { source?: string; country?: string } = {};
+        if (source) patch.source = source;
+        if (country) patch.country = country;
+        setBusy(true);
+        const r = await runAction(batchUpdateLeadsMetaAction(ids, patch));
+        setBusy(false);
+        if (r.ok) onDone();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>批量修改 {ids.length} 条线索的来源 / 国家</DialogTitle>
+        <DialogDescription>留空的字段不会改动原有值。</DialogDescription>
+      </DialogHeader>
+      <FieldGroup className="gap-4 py-4">
+        <Field>
+          <FieldLabel htmlFor="bm-source">统一来源</FieldLabel>
+          <NativeSelect id="bm-source" value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="">不修改</option>
+            {LEAD_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="bm-country">统一国家 / 地区</FieldLabel>
+          <NativeSelect id="bm-country" value={country} onChange={(e) => setCountry(e.target.value)}>
+            <option value="">不修改</option>
+            {COUNTRIES.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+      </FieldGroup>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onDone}>
+          取消
+        </Button>
+        <Button type="submit" disabled={busy || (!source && !country)}>
+          {busy ? "保存中…" : "保存修改"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function BatchConvertForm({ ids, canOpp, onDone }: { ids: string[]; canOpp: boolean; onDone: () => void }) {
+  const [withOpp, setWithOpp] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const r = await runAction(batchConvertLeadsAction(ids, { withOpportunity: withOpp }));
+        setBusy(false);
+        if (r.ok) onDone();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>批量将 {ids.length} 条线索转为客户</DialogTitle>
+        <DialogDescription>
+          按每条线索的公司名/联系人/邮箱域名自动建档并查重，已有老客户会自动合并，已转化或无效线索自动跳过。
+        </DialogDescription>
+      </DialogHeader>
+      {canOpp && (
+        <div className="py-4">
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={withOpp} onCheckedChange={(v) => setWithOpp(v === true)} /> 同时为每条客户新建商机
+          </label>
+        </div>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onDone}>
+          取消
+        </Button>
+        <Button type="submit" disabled={busy}>
+          {busy ? "批量转换中…" : "确认批量转客户"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function BatchDeleteForm({ ids, onDone }: { ids: string[]; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const r = await runAction(batchDeleteLeadsAction(ids));
+        setBusy(false);
+        if (r.ok) onDone();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>确定删除选中的 {ids.length} 条线索？</DialogTitle>
+        <DialogDescription>删除后无法恢复（已经转为客户的线索，对应客户档案不会被删除）。</DialogDescription>
+      </DialogHeader>
+      <DialogFooter className="pt-4">
+        <Button type="button" variant="outline" onClick={onDone}>
+          取消
+        </Button>
+        <Button type="submit" variant="destructive" disabled={busy}>
+          {busy ? "删除中…" : `确认删除 ${ids.length} 条`}
         </Button>
       </DialogFooter>
     </form>

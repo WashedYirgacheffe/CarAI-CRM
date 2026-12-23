@@ -13,6 +13,7 @@ import {
 } from "@/server/auth";
 import { isPermission, type Permission } from "@/lib/permissions";
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
+import { normalizeAvatarUrl } from "@/lib/avatar";
 import { audit } from "@/server/audit";
 import { PERMISSION_GROUPS } from "@/lib/permissions";
 
@@ -133,6 +134,7 @@ const memberSchema = z.object({
   name: z.string().trim().min(1, "请填写姓名").max(50),
   email: z.string().trim().toLowerCase().pipe(z.email({ message: "请输入有效的邮箱地址" })),
   phone: z.string().trim().max(30).optional(),
+  avatarUrl: z.string().trim().max(500).optional(),
   departmentId: z.string().min(1, "请选择部门"),
   roleId: z.string().min(1, "请选择角色"),
   password: z.string().optional(),
@@ -143,7 +145,8 @@ export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<A
   if (denied(user)) return user;
   const parsed = memberSchema.safeParse(Object.fromEntries(fd));
   if (!parsed.success) return fieldErrorsOf(parsed.error);
-  const { id, name, email, phone, departmentId, roleId, password } = parsed.data;
+  const { id, name, email, phone, avatarUrl, departmentId, roleId, password } = parsed.data;
+  const safeAvatar = normalizeAvatarUrl(avatarUrl);
   const db = tenantDb(user.tenantId);
 
   const [dept, role] = await Promise.all([
@@ -165,6 +168,7 @@ export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<A
       return { ok: false, fieldErrors: { roleId: ["主账号的角色不能修改"] } };
     }
     const data: Record<string, unknown> = { name, email, phone: phone || null, departmentId, roleId };
+    if (fd.has("avatarUrl")) data.avatarUrl = safeAvatar;
     if (password) {
       if (password.length < 8) return { ok: false, fieldErrors: { password: ["密码至少 8 位"] } };
       data.passwordHash = await hashPassword(password);
@@ -195,6 +199,7 @@ export async function saveMemberAction(_p: ActionState, fd: FormData): Promise<A
         name,
         email,
         phone: phone || null,
+        avatarUrl: safeAvatar,
         departmentId,
         roleId,
         passwordHash: await hashPassword(password),
@@ -295,6 +300,7 @@ export async function deleteRoleAction(id: string): Promise<ActionState> {
 const profileSchema = z.object({
   name: z.string().trim().min(1, "请填写姓名").max(50),
   phone: z.string().trim().max(30).optional(),
+  avatarUrl: z.string().trim().max(500).optional(),
 });
 
 export async function updateProfileAction(_p: ActionState, fd: FormData): Promise<ActionState> {
@@ -303,10 +309,24 @@ export async function updateProfileAction(_p: ActionState, fd: FormData): Promis
   if (!parsed.success) return fieldErrorsOf(parsed.error);
   await prisma.user.update({
     where: { id: user.id },
-    data: { name: parsed.data.name, phone: parsed.data.phone || null },
+    data: {
+      name: parsed.data.name,
+      phone: parsed.data.phone || null,
+      ...(fd.has("avatarUrl") ? { avatarUrl: normalizeAvatarUrl(parsed.data.avatarUrl) } : {}),
+    },
   });
   revalidatePath("/", "layout");
   return { ok: true, message: "已保存" };
+}
+
+export async function setUserAvatarAction(avatarUrl: string | null): Promise<ActionState> {
+  const user = await requireUser();
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { avatarUrl: normalizeAvatarUrl(avatarUrl) },
+  });
+  revalidatePath("/", "layout");
+  return { ok: true, message: avatarUrl ? "头像已更新" : "已恢复默认头像" };
 }
 
 const passwordSchema = z

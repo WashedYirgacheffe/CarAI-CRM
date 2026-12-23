@@ -12,6 +12,7 @@ import { DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
 import { NativeSelect } from "@/components/native-select";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { useActionForm } from "@/hooks/use-action-form";
 import {
   COUNTRIES,
@@ -34,6 +35,7 @@ export type EditableCustomer = {
   id: string;
   name: string;
   grade?: string | null;
+  avatarUrl?: string | null;
   companyPending?: boolean;
   country: string | null;
   website: string | null;
@@ -205,6 +207,16 @@ export function CustomerForm({
             </ul>
           </div>
         )}
+
+        <Field>
+          <FieldLabel>客户头像 / Logo</FieldLabel>
+          <AvatarUpload
+            name="avatarUrl"
+            defaultValue={customer?.avatarUrl}
+            displayName={name || contactName || contactNickname}
+            shape="rounded"
+          />
+        </Field>
 
         <Field>
           <div className="flex flex-wrap items-center justify-between gap-2">
