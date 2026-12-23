@@ -1,17 +1,19 @@
 import "server-only";
+import { isModelUnsupportedError, refreshUpstreamModels, resolveAiModel } from "@/server/ai-model";
 
 /**
  * AI 调用：OpenAI Chat Completions 兼容接口（默认 moonup.dev 上的 DeepSeek），换模型只改环境变量。
- *   AI_BASE_URL  接口地址，默认 https://moonup.dev
- *   AI_API_KEY   密钥（只放服务器 .env，不进仓库）
- *   AI_MODEL     模型名，默认 deepseek-v4.1-flash-1017
+ *   AI_BASE_URL            接口地址，默认 https://moonup.dev
+ *   AI_API_KEY             密钥（只放服务器 .env，不进仓库）
+ *   AI_MODEL               模型名（或系列前缀），默认 deepseek-v4.1-flash-1214，每日定时自动同步上游最新版本
+ *   AI_MODEL_REFRESH_TIME  每日固定同步时间（HH:MM，UTC+8，默认 04:00）
  *
  * 默认关闭「思考」：这些都是摘要、写信、分类之类的活，不需要推理；开着思考时模型先想几百上千字，
  * 既慢（多 3～5 秒），又会把 max_tokens 用光导致「没有返回内容」。
  * 只有需要严谨推理的活（AI 单据：核对 L/C 条款、算合计、判断缺什么）才传 thinking: "high"。
  */
 const BASE_URL = (process.env.AI_BASE_URL || "https://moonup.dev").replace(/\/+$/, "");
-const MODEL = process.env.AI_MODEL || "deepseek-v4.1-flash-1017";
+const MODEL = process.env.AI_MODEL || "deepseek-v4.1-flash-1214";
 
 export function aiConfigured() {
   return !!process.env.AI_API_KEY;
@@ -64,6 +66,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** 给用户看的错误：不把网关返回的整页 HTML 甩出去 */
 function friendlyError(status: number, body: string) {
+  if (isModelUnsupportedError(status, body)) return "AI 上游模型暂不可用，请稍后重试或检查 AI_MODEL 配置";
   if (status === 401 || status === 403) return "AI 服务的密钥无效或没有权限，请管理员检查 AI 配置";
   if (status === 429) return "AI 服务现在请求太多，请稍后再试";
   if (status >= 500) return "AI 服务暂时不可用（上游网关出错），请稍后重试";
@@ -74,15 +77,20 @@ function friendlyError(status: number, body: string) {
 async function request(opts: RawOptions, stream: boolean): Promise<Response> {
   const apiKey = process.env.AI_API_KEY;
   if (!apiKey) throw new AiError("还没有配置 AI（服务器 .env 中的 AI_API_KEY）");
-  const body = JSON.stringify({
-    model: opts.model || MODEL,
-    max_tokens: opts.maxTokens ?? 2000,
-    ...(opts.thinking ? { thinking: { type: "enabled" }, reasoning_effort: opts.thinking } : { thinking: { type: "disabled" } }),
-    ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
-    ...(stream ? { stream: true } : {}),
-    ...(opts.tools?.length ? { tools: opts.tools, ...(opts.toolChoice ? { tool_choice: opts.toolChoice } : {}) } : {}),
-    messages: withInstructions(opts.system, opts.messages),
-  });
+  const requestedModel = opts.model || MODEL;
+  let activeModel = await resolveAiModel(requestedModel);
+  const buildBody = (model: string) =>
+    JSON.stringify({
+      model,
+      max_tokens: opts.maxTokens ?? 2000,
+      ...(opts.thinking ? { thinking: { type: "enabled" }, reasoning_effort: opts.thinking } : { thinking: { type: "disabled" } }),
+      ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+      ...(stream ? { stream: true } : {}),
+      ...(opts.tools?.length ? { tools: opts.tools, ...(opts.toolChoice ? { tool_choice: opts.toolChoice } : {}) } : {}),
+      messages: withInstructions(opts.system, opts.messages),
+    });
+  let body = buildBody(activeModel);
+  let refreshedOnModelError = false;
   const deadline = Date.now() + (opts.timeoutMs ?? 60_000);
   for (let attempt = 0; ; attempt++) {
     const last = attempt >= 2;
@@ -104,6 +112,19 @@ async function request(opts: RawOptions, stream: boolean): Promise<Response> {
     }
     if (res.ok) return res;
     const text = await res.text().catch(() => "");
+    // 上游在非定时窗口切换了模型版本：立即拉一次 /v1/models 换用最新可用模型并重试
+    if (!refreshedOnModelError && isModelUnsupportedError(res.status, text) && deadline - Date.now() > 5_000) {
+      refreshedOnModelError = true;
+      await refreshUpstreamModels("error-fallback", { force: true });
+      const nextModel = await resolveAiModel(requestedModel);
+      if (nextModel !== activeModel) {
+        console.warn(`[ai] 模型 ${activeModel} 不可用，已切换为 ${nextModel} 并重试`);
+        activeModel = nextModel;
+        body = buildBody(activeModel);
+        attempt--;
+        continue;
+      }
+    }
     if (RETRY_STATUS.has(res.status) && !last && deadline - Date.now() > 8_000) {
       console.warn(`[ai] ${res.status}，第 ${attempt + 1} 次重试`);
       await sleep(800 * (attempt + 1));

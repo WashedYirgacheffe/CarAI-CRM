@@ -39,7 +39,9 @@ services:
       APP_URL: https://${APP_DOMAIN}
       AI_BASE_URL: ${AI_BASE_URL:-https://moonup.dev}
       AI_API_KEY: ${AI_API_KEY:-}
-      AI_MODEL: ${AI_MODEL:-deepseek-v4.1-flash-1017}
+      AI_MODEL: ${AI_MODEL:-deepseek-v4.1-flash-1214}
+      AI_MODEL_REFRESH_TIME: ${AI_MODEL_REFRESH_TIME:-04:00}
+      AI_MODEL_AUTO_SYNC: ${AI_MODEL_AUTO_SYNC:-1}
       VOLC_ASR_APP_ID: ${VOLC_ASR_APP_ID:-}
       VOLC_ASR_ACCESS_TOKEN: ${VOLC_ASR_ACCESS_TOKEN:-}
       VOLC_ASR_RESOURCE_ID: ${VOLC_ASR_RESOURCE_ID:-}
@@ -100,7 +102,9 @@ services:
       APP_URL: https://${APP_DOMAIN}
       AI_BASE_URL: ${AI_BASE_URL:-https://moonup.dev}
       AI_API_KEY: ${AI_API_KEY:-}
-      AI_MODEL: ${AI_MODEL:-deepseek-v4.1-flash-1017}
+      AI_MODEL: ${AI_MODEL:-deepseek-v4.1-flash-1214}
+      AI_MODEL_REFRESH_TIME: ${AI_MODEL_REFRESH_TIME:-04:00}
+      AI_MODEL_AUTO_SYNC: ${AI_MODEL_AUTO_SYNC:-1}
       VOLC_ASR_APP_ID: ${VOLC_ASR_APP_ID:-}
       VOLC_ASR_ACCESS_TOKEN: ${VOLC_ASR_ACCESS_TOKEN:-}
       VOLC_ASR_RESOURCE_ID: ${VOLC_ASR_RESOURCE_ID:-}

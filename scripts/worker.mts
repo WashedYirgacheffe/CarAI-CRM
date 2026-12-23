@@ -4,6 +4,7 @@ import "dotenv/config";
 import { prisma } from "@/server/db";
 import { syncMailAccount } from "@/server/mail/sync";
 import { aiConfigured, analyzeMail } from "@/server/ai";
+import { startAiModelScheduler } from "@/server/ai-model";
 import { recyclePool } from "@/server/pool";
 import { runSequences } from "@/server/sequences";
 import { embedPending, expireStaleMemories, suggestTeamPromotions } from "@/server/ai-memory-core";
@@ -111,6 +112,7 @@ async function learnMemories() {
 }
 
 log("worker started");
+startAiModelScheduler();
 const timers = [
   every(30_000, "mail", syncMail),
   every(30_000, "ai", analyzeNewMail),
