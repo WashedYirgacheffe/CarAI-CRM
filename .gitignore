@@ -42,6 +42,8 @@ next-env.d.ts
 
 /src/generated/prisma
 /src/generated/matrix-runner-bundle.ts
+/src/generated/carcrm-cli-bundle.ts
+/packages/carcrm-cli/dist
 
 !.env.example
 

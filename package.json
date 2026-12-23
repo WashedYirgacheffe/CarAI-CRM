@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "node scripts/build-matrix-runner.mjs && next build",
+    "build": "node scripts/build-matrix-runner.mjs && node scripts/build-carcrm-cli.mjs && next build",
+    "build:cli": "node scripts/build-carcrm-cli.mjs",
     "start": "next start",
     "lint": "eslint",
     "test": "tsx --test 'src/**/*.test.ts'",
@@ -12,7 +13,7 @@
     "db:generate": "prisma generate",
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
-    "typecheck": "node scripts/build-matrix-runner.mjs && next typegen && tsc --noEmit",
+    "typecheck": "node scripts/build-matrix-runner.mjs && node scripts/build-carcrm-cli.mjs && next typegen && tsc --noEmit",
     "job:ensure-defaults": "tsx --conditions=react-server scripts/ensure-defaults.mts",
     "job:migrate-uploads": "tsx --conditions=react-server scripts/migrate-uploads-to-oss.mts",
     "desktop:publish": "tsx --conditions=react-server scripts/desktop-publish.mts",

@@ -34,7 +34,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   export: "导出",
 };
 
-type Actor = { id: string; name: string; tenantId: string };
+type Actor = { id: string; name: string; tenantId: string; apiToken?: { name: string } };
 
 export type AuditInput = {
   action: keyof typeof AUDIT_ACTIONS | (string & {});
@@ -60,6 +60,7 @@ export async function audit(user: Actor, input: AuditInput | AuditInput[]) {
   if (!list.length) return;
   try {
     const ip = await clientIp();
+    const cliTag = user.apiToken ? `[CLI:${user.apiToken.name}] ` : "";
     await prisma.auditLog.createMany({
       data: list.map((i) => ({
         tenantId: user.tenantId,
@@ -69,7 +70,7 @@ export async function audit(user: Actor, input: AuditInput | AuditInput[]) {
         entity: i.entity,
         entityId: i.entityId ?? null,
         entityName: i.entityName?.slice(0, 200) ?? null,
-        summary: i.summary.slice(0, 500),
+        summary: `${cliTag}${i.summary}`.slice(0, 500),
         detail: i.detail,
         ip,
       })),

@@ -5,6 +5,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { hash, verify } from "@node-rs/argon2";
 import { prisma } from "@/server/db";
+import { API_TOKEN_PREFIX, resolveApiTokenUser, type ApiTokenMeta } from "@/server/api-tokens";
 import {
   ALL_PERMISSIONS,
   type DataScopeValue,
@@ -90,10 +91,24 @@ export type CurrentUser = {
   roleName: string;
   dataScope: DataScopeValue;
   permissions: Permission[];
+  /** 若本次请求通过 CLI / 外部 Agent 令牌鉴权，附带令牌元信息与安全开关 */
+  apiToken?: ApiTokenMeta;
 };
 
-/** 读取当前登录用户；未登录、会话过期或账号被禁用时返回 null。每个请求只查一次库。 */
+/** 读取当前登录用户（优先检查 Bearer cc_pat_ 开放令牌，其次登录 Cookie）；未登录、过期或禁用返回 null。每个请求只查一次库。 */
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
+  try {
+    const h = await headers();
+    const auth = h.get("authorization") ?? "";
+    const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (bearer.startsWith(API_TOKEN_PREFIX)) {
+      const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || null;
+      return await resolveApiTokenUser(bearer, ip);
+    }
+  } catch {
+    // 静态构建或无请求上下文时忽略 headers()
+  }
+
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
 

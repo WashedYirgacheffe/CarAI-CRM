@@ -27,7 +27,7 @@ import { NativeSelect } from "@/components/native-select";
 import { EntityAvatar } from "@/components/crm/entity-avatar";
 import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { burstFrom, CardSky } from "@/components/agentes/sky";
-import { runAiActionAction } from "@/app/(app)/dashboard/ai-actions";
+import { executeAiAction } from "@/lib/ai-action-client";
 import { CUSTOMER_GRADES, GRADE_META, countryName } from "@/lib/crm";
 import { LEAD_INTENT_OPTIONS, splitRuleTokens, type LeadIntakeRules } from "@/lib/lead-rules";
 import type { RichCard } from "@/lib/ai-cards";
@@ -112,7 +112,7 @@ function GradePickerCard({
   async function applyOne(customerId: string, grade: string, star?: number, el?: HTMLElement) {
     setSaving((s) => ({ ...s, [customerId]: true }));
     try {
-      const r = await runAiActionAction("set_customer_grade", {
+      const r = await executeAiAction("set_customer_grade", {
         customerId,
         grade,
         ...(star !== undefined ? { star: String(star) } : {}),
@@ -136,7 +136,7 @@ function GradePickerCard({
     let okCount = 0;
     for (const item of card.items) {
       if (!item.recommendedGrade) continue;
-      const r = await runAiActionAction("set_customer_grade", {
+      const r = await executeAiAction("set_customer_grade", {
         customerId: item.customerId,
         grade: item.recommendedGrade,
         ...(item.star ? { star: String(item.star) } : {}),
@@ -357,7 +357,7 @@ function SelectListCard({
         leadIds: idsStr,
         customerIds: idsStr,
       };
-      const r = await runAiActionAction(act.target, params);
+      const r = await executeAiAction(act.target, params);
       setActionMsg({ ok: r.ok, text: r.message });
       if (r.ok) {
         burstFrom(el);
@@ -508,7 +508,7 @@ function BatchPreviewCard({
       setStatuses((s) => ({ ...s, [id]: { state: "running" } }));
       try {
         const params = edits[id] ?? {};
-        const r = await runAiActionAction(actionKind, params);
+        const r = await executeAiAction(actionKind, params);
         setStatuses((s) => ({
           ...s,
           [id]: {
@@ -533,7 +533,7 @@ function BatchPreviewCard({
   }
 
   async function gradeAfterCreate(rowId: string, customerId: string, grade: string) {
-    const r = await runAiActionAction("set_customer_grade", { customerId, grade });
+    const r = await executeAiAction("set_customer_grade", { customerId, grade });
     if (r.ok) {
       setStatuses((s) => ({ ...s, [rowId]: { ...s[rowId], grade } }));
       toast.success(`已设为 ${grade} 级`);
@@ -921,8 +921,8 @@ function AvatarSetCard({ card }: { card: Extract<RichCard, { kind: "avatar_card"
   async function saveAvatar(nextUrl: string | null) {
     const r =
       card.target === "customer" && card.targetId
-        ? await runAiActionAction("set_customer_avatar", { customerId: card.targetId, avatarUrl: nextUrl ?? "" })
-        : await runAiActionAction("update_profile", { onlyAvatar: "true", avatarUrl: nextUrl ?? "" });
+        ? await executeAiAction("set_customer_avatar", { customerId: card.targetId, avatarUrl: nextUrl ?? "" })
+        : await executeAiAction("update_profile", { onlyAvatar: "true", avatarUrl: nextUrl ?? "" });
     if (r.ok) setUrl(nextUrl ?? "");
     return r;
   }
@@ -991,7 +991,7 @@ function LeadRulesConfigCard({ card }: { card: Extract<RichCard, { kind: "lead_r
       excludeKeywords: splitRuleTokens(excText),
       excludeDomains: splitRuleTokens(domText, true).map((d) => d.replace(/^@/, "")),
     };
-    const r = await runAiActionAction("update_lead_intake_rules", { rules: JSON.stringify(payload) });
+    const r = await executeAiAction("update_lead_intake_rules", { rules: JSON.stringify(payload) });
     setSaving(false);
     if (r.ok) {
       setDone(true);
@@ -1116,7 +1116,7 @@ function ScorecardView({
   async function applyGrade(g: string, el?: HTMLElement) {
     if (!card.customerId) return;
     setBusy(true);
-    const r = await runAiActionAction("set_customer_grade", { customerId: card.customerId, grade: g });
+    const r = await executeAiAction("set_customer_grade", { customerId: card.customerId, grade: g });
     setBusy(false);
     if (r.ok) {
       setGrade(g);

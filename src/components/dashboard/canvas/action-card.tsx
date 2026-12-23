@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/native-select";
-import { runAiActionAction } from "@/app/(app)/dashboard/ai-actions";
+import { executeAiAction } from "@/lib/ai-action-client";
 import type { ActionCard, ActionResult } from "@/lib/ai-actions";
 import { CUSTOMER_GRADES } from "@/lib/crm";
 import { cn } from "@/lib/utils";
@@ -60,14 +60,14 @@ export function ActionCardView({
   const run = async (from?: HTMLElement) => {
     onChange({ state: "running" });
     try {
-      const r = await runAiActionAction(card.kind, params);
+      const r = await executeAiAction(card.kind, params);
       onChange({ state: r.ok ? "done" : "failed", result: r });
       if (r.ok) {
         burstFrom(from);
         window.dispatchEvent(new Event("crm:widgets-refresh"));
       }
-    } catch {
-      onChange({ state: "failed", result: { ok: false, message: "执行失败，请重试" } });
+    } catch (e) {
+      onChange({ state: "failed", result: { ok: false, message: e instanceof Error && e.message ? e.message : "执行失败，请刷新页面后重试" } });
     }
   };
 
@@ -75,7 +75,7 @@ export function ActionCardView({
     if (!result?.entityId || grading) return;
     setGrading(true);
     try {
-      const r = await runAiActionAction("set_customer_grade", { customerId: result.entityId, grade: g });
+      const r = await executeAiAction("set_customer_grade", { customerId: result.entityId, grade: g });
       if (r.ok) {
         setQuickGrade(g);
         burstFrom(from);

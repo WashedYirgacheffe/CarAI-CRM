@@ -11,7 +11,7 @@ import type { CanvasLayout } from "@/lib/canvas";
 import type { ActionCard } from "@/lib/ai-actions";
 import { richCardSummary, type RichCard } from "@/lib/ai-cards";
 import { ActionCardView, cardSummary, type CardState } from "@/components/dashboard/canvas/action-card";
-import { runAiActionAction } from "@/app/(app)/dashboard/ai-actions";
+import { executeAiAction } from "@/lib/ai-action-client";
 import { RichCardView } from "./rich-cards";
 import { applyLayout, applyWorkspace, canvasOnPage, canvasSnapshot, type WorkspaceEvent } from "./canvas-bridge";
 import { AgentAvatar, type AgentState } from "@/components/agentes/agent-avatar";
@@ -622,7 +622,7 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
     for (const { c, ci } of targets) {
       patchCard(ti, ci, { state: "running" });
       try {
-        const r = await runAiActionAction(c.card.kind, c.params);
+        const r = await executeAiAction(c.card.kind, c.params);
         patchCard(ti, ci, { state: r.ok ? "done" : "failed", result: r });
         if (r.ok) okCount++;
       } catch {

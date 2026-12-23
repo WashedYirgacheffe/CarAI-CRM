@@ -1,0 +1,28 @@
+{
+  "name": "carcrm",
+  "version": "1.0.0",
+  "description": "车车外贸 CRM 官方命令行工具（支持人类终端与 WorkBuddy / Claude Code / Codex / GPT 等外部 Agent 接入）",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "carcrm": "./dist/carcrm.mjs"
+  },
+  "scripts": {
+    "prepack": "node ../../scripts/build-carcrm-cli.mjs"
+  },
+  "files": [
+    "dist/carcrm.mjs",
+    "SKILL.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "crm",
+    "foreign-trade",
+    "cli",
+    "ai-agent",
+    "carcrm"
+  ]
+}

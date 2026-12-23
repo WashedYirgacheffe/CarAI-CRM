@@ -65,6 +65,8 @@ model Tenant {
   customerNameTemplate  String?
   /// 线索 / 询盘自动入池范围与条件（JSON，见 src/lib/lead-rules.ts）
   leadIntakeRules       Json?
+  /// 是否允许通过 CLI（carcrm）/ 外部 Agent 令牌接入
+  cliEnabled            Boolean  @default(true)
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
@@ -125,6 +127,7 @@ model Tenant {
   approvals         ApprovalRequest[]
   tradeDocs         TradeDoc[]
   tradeDocTemplates TradeDocTemplate[]
+  apiTokens         ApiToken[]
 }
 
 enum UserStatus {
@@ -184,6 +187,7 @@ model User {
   files              CrmFile[]
   tradeDocs          TradeDoc[]
   tradeDocTemplates  TradeDocTemplate[]
+  apiTokens          ApiToken[]
 
   @@index([tenantId])
 }
@@ -200,6 +204,33 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+/// 开放 API / CLI（carcrm）个人访问令牌。id 是 token 的 SHA-256 哈希，数据库不存明文。
+model ApiToken {
+  id           String    @id
+  tenantId     String
+  userId       String
+  name         String
+  /// 脱敏前缀（如 cc_pat_a1b2c3d4），用于管理页识别
+  prefix       String
+  /// 允许的权限点子集；空数组 = 继承该用户的全部权限
+  scopes       String[]  @default([])
+  /// 是否允许对外发送（发邮件 / WhatsApp / 社媒回复 / 启动群发）；开启后仍强制二次确认
+  allowOutward Boolean   @default(true)
+  /// 是否允许删除操作（删客户 / 订单 / 线索等）；开启后仍强制二次确认
+  allowDelete  Boolean   @default(true)
+  expiresAt    DateTime?
+  lastUsedAt   DateTime?
+  lastIp       String?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId])
+  @@index([tenantId, revokedAt])
 }
 
 /// 部门，树形结构。根部门在注册时以企业名创建。

@@ -9,7 +9,9 @@ import { NextResponse, type NextRequest } from "next/server";
 // /api/desktop：桌面版配对，接口自己校验登录，没登录返回 401（不跳登录页）
 // /api/wechat：桌面版微信本地桥接（支持设备令牌 Bearer md_... 或登录 Cookie，接口内严格鉴权）
 // /landing：官网落地页（caraicrm.com 根域名首页重写到此路由）
-const PUBLIC_PATHS = ["/login", "/register", "/landing", "/api/t", "/s", "/b", "/api/matrix/runner", "/api/desktop", "/api/wechat"];
+// /api/v1：开放 CLI / Agent API（支持 Bearer cc_pat_ 令牌，接口内严格校验）
+// /api/cli：CLI 下载脚本、单文件程序与 SKILL.md 分发（公开只读）
+const PUBLIC_PATHS = ["/login", "/register", "/landing", "/api/t", "/s", "/b", "/api/matrix/runner", "/api/desktop", "/api/wechat", "/api/v1", "/api/cli"];
 
 const LANDING_HOSTS = new Set(["caraicrm.com", "www.caraicrm.com"]);
 
@@ -25,6 +27,11 @@ export function proxy(request: NextRequest) {
     (p) => pathname === p || pathname.startsWith(`${p}/`),
   );
   if (isPublic) return NextResponse.next();
+
+  // 允许 CLI / 外部 Agent 携带 Bearer cc_pat_ 访问任意 /api/* 路由，由各路由的 getCurrentUser() 严格鉴权
+  if (pathname.startsWith("/api/") && request.headers.get("authorization")?.startsWith("Bearer cc_pat_")) {
+    return NextResponse.next();
+  }
 
   if (!request.cookies.has("crm_session")) {
     const url = new URL("/login", request.url);
