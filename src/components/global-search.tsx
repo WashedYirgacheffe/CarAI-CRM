@@ -84,7 +84,7 @@ export function GlobalSearch() {
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
-          className="inset-x-2 top-[calc(env(safe-area-inset-top)+0.5rem)] bottom-auto w-auto gap-0 overflow-hidden rounded-2xl p-0 data-open:slide-in-from-top-4 data-closed:slide-out-to-top-4 sm:inset-x-auto sm:top-[15%] sm:w-full sm:max-w-xl sm:translate-y-0 sm:rounded-3xl [&>[data-slot=dialog-handle]]:hidden"
+          className="inset-x-2 top-[calc(env(safe-area-inset-top)+0.5rem)] bottom-auto w-auto gap-0 overflow-hidden rounded-2xl p-0 data-open:slide-in-from-top-4 data-closed:slide-out-to-top-4 sm:inset-x-auto sm:top-[15%] sm:left-1/2 sm:w-full sm:max-w-xl sm:-translate-x-1/2 sm:translate-y-0 sm:rounded-3xl sm:p-0 [&>[data-slot=dialog-handle]]:hidden"
           showCloseButton={false}
         >
           <DialogTitle className="sr-only">全局搜索</DialogTitle>
