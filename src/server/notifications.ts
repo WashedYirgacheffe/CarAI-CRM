@@ -1,5 +1,5 @@
 import "server-only";
-import webpush from "web-push";
+import { generateVAPIDKeys, sendNotification } from "web-push";
 import { prisma } from "@/server/db";
 import { notificationTag, type NotificationTypeKey } from "@/lib/notifications";
 
@@ -39,7 +39,7 @@ export async function getVapidConfig(): Promise<VapidConfig> {
       return cachedVapid;
     }
 
-    const generated = webpush.generateVAPIDKeys();
+    const generated = generateVAPIDKeys();
     await prisma.$transaction([
       prisma.appSetting.upsert({
         where: { key: VAPID_PUB_KEY },
@@ -148,7 +148,7 @@ export async function pushNotificationToUser(notif: {
   await Promise.all(
     subs.map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
