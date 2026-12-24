@@ -128,6 +128,8 @@ model Tenant {
   tradeDocs         TradeDoc[]
   tradeDocTemplates TradeDocTemplate[]
   apiTokens         ApiToken[]
+  notifications     Notification[]
+  pushSubscriptions PushSubscription[]
 }
 
 enum UserStatus {
@@ -188,6 +190,8 @@ model User {
   tradeDocs          TradeDoc[]
   tradeDocTemplates  TradeDocTemplate[]
   apiTokens          ApiToken[]
+  notifications      Notification[]
+  pushSubscriptions  PushSubscription[]
 
   @@index([tenantId])
 }
@@ -1402,10 +1406,16 @@ model MailSequence {
   /// 每天最多发多少封（防止被邮箱服务商判为垃圾邮件）
   dailyLimit  Int            @default(100)
   /// 只在工作时间（企业时区 9–18 点）发
-  workHours   Boolean        @default(true)
-  stopOnReply Boolean        @default(true)
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
+  workHours         Boolean        @default(true)
+  stopOnReply       Boolean        @default(true)
+  /// 未打开自动降频：送达后一直未打开的收件人改按长间隔唤醒，超过上限自动放弃
+  unopenedFallback  Boolean        @default(false)
+  /// 未打开时的降频间隔天数（默认 30 天 = 1 个月）
+  unopenedDelayDays Int            @default(30)
+  /// 连续未打开达到上限次数后自动放弃（默认 12 次 = 12 个月）
+  unopenedMaxSends  Int            @default(12)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 
   tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   account     MailAccount        @relation(fields: [accountId], references: [id], onDelete: Cascade)
@@ -1437,6 +1447,7 @@ enum EnrollmentStatus {
   UNSUBSCRIBED // 退订
   STOPPED // 手动停止
   FAILED // 发送失败
+  ABANDONED // 连续未打开自动放弃
 }
 
 /// 序列里的一个收件人
@@ -1455,8 +1466,12 @@ model MailEnrollment {
   status     EnrollmentStatus @default(ACTIVE)
   /// 下一封是第几步（0 起）
   step       Int              @default(0)
+  /// 该序列已成功发出给此收件人的封数
+  sentCount  Int              @default(0)
   nextAt     DateTime?
   lastSentAt DateTime?
+  /// 首次打开（或点击）该序列邮件的时间
+  openedAt   DateTime?
   repliedAt  DateTime?
   error      String?
   createdAt  DateTime         @default(now())
@@ -2234,4 +2249,55 @@ model TradeDocTemplate {
   createdBy User?  @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([tenantId, docType, updatedAt])
+}
+
+// ───────────────────────── 站内通知历史 & 浏览器后台推送（Web Push） ─────────────────────────
+
+/// 站内通知（同时触发浏览器系统通知 / Web Push，并保留完整历史记录）
+model Notification {
+  id        String    @id @default(cuid())
+  tenantId  String
+  userId    String
+  /// sequence_activated / task_due / approval / payment_overdue / pool_warn / matrix_drop / system
+  type      String    @default("system")
+  title     String
+  body      String?
+  link      String?
+  /// 防重键（同一用户下唯一，如 seq_reply:<enrollmentId>:<msgId> 或 task:<taskId>@<dueAt>）
+  dedupeKey String?
+  readAt    DateTime?
+  pushedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([tenantId, userId, readAt, createdAt])
+  @@index([tenantId, userId, createdAt])
+}
+
+/// 用户的浏览器 Web Push 订阅（关闭页面后仍可通过 Service Worker 收到系统通知）
+model PushSubscription {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId])
+}
+
+/// 全局应用配置（非租户数据，例如自动生成的 Web Push VAPID 密钥对）
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }

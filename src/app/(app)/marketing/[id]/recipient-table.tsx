@@ -21,6 +21,8 @@ type Row = {
   customerId: string | null;
   status: string;
   step: number;
+  sentCount: number;
+  openedAt: string | null;
   nextAt: string | null;
   lastSentAt: string | null;
   error: string | null;
@@ -31,7 +33,23 @@ type Row = {
 
 const TONE_COLOR = { primary: "blue", success: "emerald", muted: "slate", warning: "amber", danger: "rose" } as const;
 
-export function RecipientTable({ sequenceId, totalSteps, tz, rows }: { sequenceId: string; totalSteps: number; tz: string; rows: Row[] }) {
+export function RecipientTable({
+  sequenceId,
+  totalSteps,
+  unopenedFallback,
+  unopenedDelayDays,
+  unopenedMaxSends,
+  tz,
+  rows,
+}: {
+  sequenceId: string;
+  totalSteps: number;
+  unopenedFallback: boolean;
+  unopenedDelayDays: number;
+  unopenedMaxSends: number;
+  tz: string;
+  rows: Row[];
+}) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [pending, start] = useTransition();
   const all = rows.length > 0 && rows.every((r) => picked.has(r.id));
@@ -48,7 +66,7 @@ export function RecipientTable({ sequenceId, totalSteps, tz, rows }: { sequenceI
       if (r.ok) setPicked(new Set());
     });
 
-  if (!rows.length) return <p className="py-14 text-center text-sm text-muted-foreground">还没有收件人，点右上角「添加收件人」</p>;
+  if (!rows.length) return <p className="py-14 text-center text-sm text-muted-foreground">当前筛选下还没有收件人</p>;
 
   return (
     <>
@@ -71,9 +89,9 @@ export function RecipientTable({ sequenceId, totalSteps, tz, rows }: { sequenceI
                 <Checkbox checked={all} onCheckedChange={(v) => setPicked(v ? new Set(rows.map((r) => r.id)) : new Set())} aria-label="全选" />
               </TableHead>
               <TableHead>收件人</TableHead>
-              <TableHead>状态</TableHead>
-              <TableHead>进度</TableHead>
-              <TableHead>互动</TableHead>
+              <TableHead>状态 / 节奏</TableHead>
+              <TableHead>发送进度</TableHead>
+              <TableHead>触达互动</TableHead>
               <TableHead>最近发送</TableHead>
               <TableHead>下一封</TableHead>
             </TableRow>
@@ -81,6 +99,8 @@ export function RecipientTable({ sequenceId, totalSteps, tz, rows }: { sequenceI
           <TableBody>
             {rows.map((r) => {
               const st = ENROLLMENT_STATUS[r.status];
+              const inSlowMode = r.status === "ACTIVE" && unopenedFallback && r.sentCount > 0 && !r.openedAt;
+              const isReached = r.sentCount > 0 && r.status !== "BOUNCED" && r.status !== "FAILED";
               return (
                 <TableRow key={r.id}>
                   <TableCell className="pl-4">
@@ -101,19 +121,34 @@ export function RecipientTable({ sequenceId, totalSteps, tz, rows }: { sequenceI
                     </div>
                   </TableCell>
                   <TableCell>
-                    <span title={r.error ?? undefined}>
+                    <div className="flex flex-wrap items-center gap-1.5" title={r.error ?? undefined}>
                       <StatusBadge name={st?.label ?? r.status} color={TONE_COLOR[st?.tone ?? "muted"]} />
-                    </span>
+                      {inSlowMode && (
+                        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                          未打开·每{unopenedDelayDays}天 ({r.sentCount}/{unopenedMaxSends})
+                        </span>
+                      )}
+                      {r.status === "ACTIVE" && r.openedAt && (
+                        <span className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                          已打开·正常跟进
+                        </span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="tabular-nums">
                     <span className="flex items-center gap-2">
-                      <span className="flex gap-0.5">
-                        {Array.from({ length: totalSteps }, (_, i) => (
-                          <span key={i} className={i < r.step ? "h-1.5 w-3 rounded-full bg-[var(--chart-1)]" : "h-1.5 w-3 rounded-full bg-muted"} />
-                        ))}
-                      </span>
+                      {totalSteps <= 10 && (
+                        <span className="flex gap-0.5">
+                          {Array.from({ length: totalSteps }, (_, i) => (
+                            <span
+                              key={i}
+                              className={i < Math.min(r.sentCount, totalSteps) ? "h-1.5 w-3 rounded-full bg-[var(--chart-1)]" : "h-1.5 w-3 rounded-full bg-muted"}
+                            />
+                          ))}
+                        </span>
+                      )}
                       <span className="text-xs text-muted-foreground">
-                        {r.step}/{totalSteps}
+                        已发 {r.sentCount} 封{!inSlowMode ? ` · 主题 ${Math.min(r.step, totalSteps)}/${totalSteps}` : ""}
                       </span>
                     </span>
                   </TableCell>
@@ -123,8 +158,8 @@ export function RecipientTable({ sequenceId, totalSteps, tz, rows }: { sequenceI
                         href={`/mail?box=sent&id=${r.lastMessageId}`}
                         className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums hover:text-primary"
                       >
-                        <span className="flex items-center gap-1" title="打开次数（最近一封）">
-                          <Eye className={r.opens ? "size-3.5 text-primary" : "size-3.5"} /> {r.opens}
+                        <span className="flex items-center gap-1" title={r.openedAt ? "已打开" : isReached ? "已送达未打开" : "未打开"}>
+                          <Eye className={r.openedAt || r.opens ? "size-3.5 text-primary" : "size-3.5"} /> {r.opens}
                         </span>
                         <span className="flex items-center gap-1" title="点击次数（最近一封）">
                           <MousePointerClick className={r.clicks ? "size-3.5 text-primary" : "size-3.5"} /> {r.clicks}

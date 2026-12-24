@@ -75,6 +75,8 @@ const TENANT_MODELS = new Set<string>([
   "AiMemory",
   "TradeDoc",
   "TradeDocTemplate",
+  "Notification",
+  "PushSubscription",
 ]);
 
 const WHERE_OPERATIONS = new Set<string>([

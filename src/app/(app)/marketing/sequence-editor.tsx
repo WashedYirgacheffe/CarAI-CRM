@@ -13,9 +13,10 @@ import { NativeSelect } from "@/components/native-select";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { useActionForm } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
-import { SEQUENCE_PRESETS, SEQUENCE_VARS, renderTemplate } from "@/lib/sequences";
+import { MAX_SEQUENCE_STEPS, SEQUENCE_PRESETS, SEQUENCE_VARS, renderTemplate } from "@/lib/sequences";
 import { saveSequenceAction } from "./actions";
 import { translateTextsAction } from "../translate-actions";
+import { AiSequenceDialog, type CatalogCategory, type CatalogProduct } from "./ai-sequence-dialog";
 
 type Step = { key: number; delayDays: number; subject: string; body: string };
 export type EditableSequence = {
@@ -25,6 +26,9 @@ export type EditableSequence = {
   dailyLimit: number;
   workHours: boolean;
   stopOnReply: boolean;
+  unopenedFallback: boolean;
+  unopenedDelayDays: number;
+  unopenedMaxSends: number;
   steps: { delayDays: number; subject: string; body: string }[];
 };
 
@@ -34,15 +38,24 @@ export function SequenceEditor({
   sequence,
   accounts,
   senderName,
+  aiEnabled = false,
+  categories = [],
+  products = [],
 }: {
   sequence: EditableSequence;
   accounts: { id: string; email: string }[];
   senderName: string;
+  aiEnabled?: boolean;
+  categories?: CatalogCategory[];
+  products?: CatalogProduct[];
 }) {
   const router = useRouter();
   const [steps, setSteps] = useState<Step[]>(() => sequence.steps.map((s) => ({ ...s, key: seed++ })));
   const [active, setActive] = useState(0);
   const [name, setName] = useState(sequence.name);
+  const [unopenedFallback, setUnopenedFallback] = useState(sequence.unopenedFallback);
+  const [unopenedDelayDays, setUnopenedDelayDays] = useState(sequence.unopenedDelayDays);
+  const [unopenedMaxSends, setUnopenedMaxSends] = useState(sequence.unopenedMaxSends);
   const focused = useRef<{ i: number; field: "subject" | "body" } | null>(null);
   const editors = useRef(new Map<string, TokenEditorHandle>());
   const [state, submit, pending] = useActionForm(saveSequenceAction, (_f, r) => {
@@ -71,6 +84,9 @@ export function SequenceEditor({
     if (!p) return;
     setSteps(p.steps.map((s) => ({ ...s, key: seed++ })));
     if (!name.trim()) setName(p.name);
+    if (p.unopenedFallback !== undefined) setUnopenedFallback(p.unopenedFallback);
+    if (p.unopenedDelayDays !== undefined) setUnopenedDelayDays(p.unopenedDelayDays);
+    if (p.unopenedMaxSends !== undefined) setUnopenedMaxSends(p.unopenedMaxSends);
     setActive(0);
   }
 
@@ -151,8 +167,46 @@ export function SequenceEditor({
               </label>
               <label className="flex items-center gap-2">
                 <Checkbox name="stopOnReply" defaultChecked={sequence.stopOnReply} />
-                客户回复后停止后续邮件
+                客户回复后停止后续邮件并提示「客户已激活」
               </label>
+            </div>
+            <div className="rounded-xl border border-border/70 bg-muted/30 p-3.5 text-sm">
+              <label className="flex items-center gap-2 font-medium">
+                <Checkbox name="unopenedFallback" checked={unopenedFallback} onCheckedChange={(v) => setUnopenedFallback(!!v)} />
+                未打开自动降频唤醒（已送达但一直未打开时自动拉长间隔）
+              </label>
+              {unopenedFallback && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 pl-6 text-sm">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-muted-foreground">未打开时每</span>
+                    <Input
+                      name="unopenedDelayDays"
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={unopenedDelayDays}
+                      onChange={(e) => setUnopenedDelayDays(Math.max(1, Number(e.target.value) || 30))}
+                      className="h-8 w-16 tabular-nums"
+                    />
+                    <span className="text-muted-foreground">天发 1 次，连续</span>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <Input
+                      name="unopenedMaxSends"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={unopenedMaxSends}
+                      onChange={(e) => setUnopenedMaxSends(Math.max(1, Number(e.target.value) || 12))}
+                      className="h-8 w-16 tabular-nums"
+                    />
+                    <span className="text-muted-foreground">次仍未打开自动放弃</span>
+                  </label>
+                  <p className="w-full text-xs text-muted-foreground">
+                    说明：没退信即算“已触达”；客户一旦打开过任意一封邮件，会自动切回下方设定的正常间隔（如 7 天）继续轮推新主题。
+                  </p>
+                </div>
+              )}
             </div>
             <FieldErrors state={state} name="dailyLimit" />
           </FieldGroup>
@@ -160,15 +214,33 @@ export function SequenceEditor({
 
         <section className="surface p-4 md:p-5">
           <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-medium">邮件内容</h2>
-            <NativeSelect aria-label="套用模板" className="h-8 w-auto text-sm" value="" onChange={(e) => applyPreset(e.target.value)}>
-              <option value="">套用模板…</option>
-              {SEQUENCE_PRESETS.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {p.name}
-                </option>
-              ))}
-            </NativeSelect>
+            <h2 className="font-medium">邮件内容（共 {steps.length} 封，最多 {MAX_SEQUENCE_STEPS} 封）</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {aiEnabled && (
+                <AiSequenceDialog
+                  categories={categories}
+                  products={products}
+                  onApply={({ suggestedName, steps: generated, enableFallback }) => {
+                    setSteps(generated.map((s) => ({ ...s, key: seed++ })));
+                    if (!name.trim() && suggestedName) setName(suggestedName);
+                    if (enableFallback) {
+                      setUnopenedFallback(true);
+                      setUnopenedDelayDays(30);
+                      setUnopenedMaxSends(12);
+                    }
+                    setActive(0);
+                  }}
+                />
+              )}
+              <NativeSelect aria-label="套用模板" className="h-8 w-auto text-sm" value="" onChange={(e) => applyPreset(e.target.value)}>
+                <option value="">套用模板…</option>
+                {SEQUENCE_PRESETS.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
           </header>
           <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-muted-foreground">插入变量：</span>
@@ -274,18 +346,18 @@ export function SequenceEditor({
               </li>
             ))}
           </ol>
-          {steps.length < 10 && (
+          {steps.length < MAX_SEQUENCE_STEPS && (
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="mt-3"
               onClick={() => {
-                setSteps((list) => [...list, { key: seed++, delayDays: 3, subject: list.length ? `Re: ${list[0].subject}` : "", body: "" }]);
+                setSteps((list) => [...list, { key: seed++, delayDays: 7, subject: "", body: "" }]);
                 setActive(steps.length);
               }}
             >
-              <Plus /> 再加一封跟进
+              <Plus /> 再加一封新主题
             </Button>
           )}
         </section>

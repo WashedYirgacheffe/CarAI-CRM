@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { ProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { socksDispatcher } from "fetch-socks";
 import { prisma } from "@/server/db";
+import { createNotification } from "@/server/notifications";
 import type { Prisma } from "@/generated/prisma/client";
 import { decryptSecret } from "@/server/crypto";
 import { matrixPlatform, RUNNER_STALE_MS } from "@/lib/matrix";
@@ -283,9 +284,20 @@ export async function notifyAccountDropped(accountId: string, reason: string) {
   const title = `${label} 账号「${acc.name}」登录掉线了，需要重新登录`;
   const dup = await prisma.task.findFirst({ where: { tenantId: acc.tenantId, ownerId: to, done: false, title }, select: { id: true } });
   if (dup) return;
-  await prisma.task.create({
-    data: { tenantId: acc.tenantId, ownerId: to, title, note: reason, dueAt: new Date(), link: "/social/matrix?status=expired" },
+  const dueAt = new Date();
+  const task = await prisma.task.create({
+    data: { tenantId: acc.tenantId, ownerId: to, title, note: reason, dueAt, link: "/social/matrix?status=expired" },
+    select: { id: true, dueAt: true },
   });
+  await createNotification({
+    tenantId: acc.tenantId,
+    userId: to,
+    type: "matrix_drop",
+    title,
+    body: reason,
+    link: "/social/matrix?status=expired",
+    dedupeKey: `task:${task.id}@${task.dueAt.toISOString()}`,
+  }).catch(() => {});
 }
 
 /** 用量按香港时间的自然月统计 */

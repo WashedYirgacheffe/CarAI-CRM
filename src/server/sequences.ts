@@ -1,7 +1,7 @@
 import "server-only";
 import { prisma } from "@/server/db";
 import { sendMail } from "@/server/mail/send";
-import { firstName, renderTemplate } from "@/lib/sequences";
+import { computeNextSchedule, firstName, renderTemplate } from "@/lib/sequences";
 
 const DAY = 86_400_000;
 
@@ -107,7 +107,8 @@ export async function runSequences(log: (...a: unknown[]) => void = () => {}) {
     }
     if (sentToday.get(seq.id)! >= seq.dailyLimit) continue;
 
-    const step = seq.steps[e.step];
+    const stepIndex = seq.unopenedFallback && !e.openedAt && seq.steps.length > 0 ? e.step % seq.steps.length : e.step;
+    const step = seq.steps[stepIndex];
     if (!step) {
       await prisma.mailEnrollment.update({ where: { id: e.id }, data: { status: "COMPLETED", nextAt: null } });
       continue;
@@ -146,18 +147,32 @@ export async function runSequences(log: (...a: unknown[]) => void = () => {}) {
       log("[sequence]", seq.name, e.email, r.error);
       continue;
     }
-    const next = seq.steps[e.step + 1];
+    const plan = computeNextSchedule({
+      currentStep: stepIndex,
+      prevSentCount: e.sentCount,
+      openedAt: e.openedAt,
+      steps: seq.steps,
+      unopenedFallback: seq.unopenedFallback,
+      unopenedDelayDays: seq.unopenedDelayDays,
+      unopenedMaxSends: seq.unopenedMaxSends,
+      now,
+    });
     // 状态可能在发送过程中被回复 / 退订改掉，只在仍是进行中时推进
     await prisma.mailEnrollment.updateMany({
       where: { id: e.id, status: "ACTIVE" },
-      data: next
-        ? { step: e.step + 1, lastSentAt: now, nextAt: new Date(now.getTime() + next.delayDays * DAY), error: null }
-        : { step: e.step + 1, lastSentAt: now, nextAt: null, status: "COMPLETED", error: null },
+      data: {
+        step: plan.step,
+        sentCount: plan.sentCount,
+        lastSentAt: now,
+        nextAt: plan.nextAt,
+        status: plan.status,
+        error: null,
+      },
     });
   }
 }
 
-/** 序列统计：发出、打开、点击、回复、退信 */
+/** 序列统计：发出、触达（没退信）、打开、未打开、点击、回复（激活）、退信、放弃 */
 export async function sequenceStats(tenantId: string, sequenceIds: string[]) {
   if (!sequenceIds.length) return new Map<string, SequenceStats>();
   const [msgs, enrollments] = await Promise.all([
@@ -165,12 +180,32 @@ export async function sequenceStats(tenantId: string, sequenceIds: string[]) {
       where: { tenantId, enrollment: { sequenceId: { in: sequenceIds } } },
       select: { openCount: true, clickCount: true, bouncedAt: true, enrollment: { select: { sequenceId: true } } },
     }),
-    prisma.mailEnrollment.groupBy({ by: ["sequenceId", "status"], where: { tenantId, sequenceId: { in: sequenceIds } }, _count: true }),
+    prisma.mailEnrollment.findMany({
+      where: { tenantId, sequenceId: { in: sequenceIds } },
+      select: { sequenceId: true, status: true, sentCount: true, openedAt: true },
+    }),
   ]);
   const map = new Map<string, SequenceStats>();
   const get = (id: string) => {
     let s = map.get(id);
-    if (!s) map.set(id, (s = { sent: 0, opened: 0, clicked: 0, bounced: 0, recipients: 0, active: 0, replied: 0, unsubscribed: 0 }));
+    if (!s)
+      map.set(
+        id,
+        (s = {
+          sent: 0,
+          opened: 0,
+          clicked: 0,
+          bounced: 0,
+          recipients: 0,
+          reached: 0,
+          openedRecipients: 0,
+          unopenedRecipients: 0,
+          active: 0,
+          replied: 0,
+          abandoned: 0,
+          unsubscribed: 0,
+        }),
+      );
     return s;
   };
   for (const m of msgs) {
@@ -180,12 +215,20 @@ export async function sequenceStats(tenantId: string, sequenceIds: string[]) {
     if (m.clickCount > 0) s.clicked++;
     if (m.bouncedAt) s.bounced++;
   }
-  for (const g of enrollments) {
-    const s = get(g.sequenceId);
-    s.recipients += g._count;
-    if (g.status === "ACTIVE") s.active += g._count;
-    if (g.status === "REPLIED") s.replied += g._count;
-    if (g.status === "UNSUBSCRIBED") s.unsubscribed += g._count;
+  for (const e of enrollments) {
+    const s = get(e.sequenceId);
+    s.recipients++;
+    if (e.status === "ACTIVE") s.active++;
+    if (e.status === "REPLIED") s.replied++;
+    if (e.status === "ABANDONED") s.abandoned++;
+    if (e.status === "UNSUBSCRIBED") s.unsubscribed++;
+    // 已触达：至少发出 1 封且没有退信/发送失败
+    const isReached = e.sentCount > 0 && e.status !== "BOUNCED" && e.status !== "FAILED";
+    if (isReached) {
+      s.reached++;
+      if (e.openedAt) s.openedRecipients++;
+      else if (e.status !== "REPLIED") s.unopenedRecipients++;
+    }
   }
   return map;
 }
@@ -196,7 +239,14 @@ export type SequenceStats = {
   clicked: number;
   bounced: number;
   recipients: number;
+  /** 已触达人数（发出且未退信） */
+  reached: number;
+  /** 已触达且已打开人数 */
+  openedRecipients: number;
+  /** 已触达但未打开（且未回复）人数 */
+  unopenedRecipients: number;
   active: number;
   replied: number;
+  abandoned: number;
   unsubscribed: number;
 };

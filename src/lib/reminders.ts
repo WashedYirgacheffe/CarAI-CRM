@@ -174,6 +174,7 @@ export const REMINDER_GROUPS: { key: string; label: string; color: string; kinds
 
 /** 系统自动建的提醒类型：只用来显示标签，不出现在手动选择列表里 */
 const SYSTEM_KINDS: (ReminderKind & { group: string; color: string })[] = [
+  { key: "sequence_activated", label: "客户激活", title: "已有客户激活，请尽快人工跟进", when: "h1", group: "营销", color: "emerald" },
   { key: "payment_overdue", label: "逾期催款", title: "收款计划逾期，跟进客户付款", when: "tomorrow", group: "付款", color: "rose" },
   { key: "approval", label: "审批结果", title: "查看审批结果", when: "h1", group: "审批", color: "rose" },
 ];

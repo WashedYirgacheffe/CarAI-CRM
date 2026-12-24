@@ -45,7 +45,10 @@ import { toast } from "sonner";
 import { KindTag } from "@/components/crm/tasks";
 import { runAction } from "@/hooks/use-action-form";
 import { snoozeTaskAction, toggleTaskAction } from "@/app/(app)/schedule/actions";
-import type { DueReminder } from "@/server/badges";
+import { markAllNotificationsReadAction, markNotificationReadAction } from "@/app/(app)/notifications/actions";
+import type { DueReminder, RecentNotification } from "@/server/badges";
+import { enableBrowserPush, showBrowserNotification, syncExistingPushSubscription } from "@/lib/browser-push";
+import { notificationTag, notificationTypeMeta } from "@/lib/notifications";
 import { activeNav, type BadgeKey, type NavModule } from "@/lib/nav";
 import { moduleColor, moduleVars, tileVars } from "@/lib/module-color";
 import { selectionSkyUrl } from "@/lib/agentes/sky/selection";
@@ -74,7 +77,11 @@ const ICONS: Record<string, LucideIcon> = {
   Stamp,
 };
 
-type Badges = Partial<Record<BadgeKey, number>> & { due?: DueReminder[] };
+type Badges = Partial<Record<BadgeKey, number>> & {
+  due?: DueReminder[];
+  notifications?: RecentNotification[];
+  unreadNotifications?: number;
+};
 type UserInfo = { name: string; email: string; avatarUrl?: string | null; roleName: string; isOwner: boolean };
 
 const MENU_COOKIE = "navmenu";
@@ -494,25 +501,49 @@ const REMINDER_LABEL: Record<BadgeKey, string> = {
 /** 顶栏提醒：到点的跟进提醒（可直接完成 / 推迟），再汇总线索、邮件、WhatsApp 的未处理数 */
 function Reminders({ modules, badges, reload }: { modules: NavModule[]; badges: Badges; reload: () => void }) {
   const [open, setOpen] = useState(false);
+  const [perm, setPerm] = useState<NotificationPermission | "unsupported">(() =>
+    typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported",
+  );
+  const [enablingPush, setEnablingPush] = useState(false);
   // 「待办」是其它几项的汇总，不重复计数，只在底部给个入口
   const items = modules.filter((m) => m.badge && m.badge !== "todo").map((m) => ({ href: m.href, key: m.badge!, count: badges[m.badge!] ?? 0 }));
-  const total = items.reduce((s, i) => s + i.count, 0);
+  const unreadNotifs = badges.unreadNotifications ?? 0;
+  const moduleTotal = items.reduce((s, i) => s + i.count, 0);
+  const total = moduleTotal + Math.max(0, unreadNotifs - (badges.tasks ?? 0));
   const todo = modules.find((m) => m.badge === "todo");
   const due = badges.due ?? [];
+  const notifications = badges.notifications ?? [];
   if (!items.length) return null;
   const act = async (p: Promise<unknown>) => {
     await p;
     reload();
   };
+  async function handleEnablePush() {
+    setEnablingPush(true);
+    try {
+      const r = await enableBrowserPush();
+      if (typeof window !== "undefined" && "Notification" in window) setPerm(Notification.permission);
+      if (r.ok) toast.success(r.message);
+      else toast.error(r.message);
+    } finally {
+      setEnablingPush(false);
+    }
+  }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(v) => {
+        setOpen(v);
+        if (v && typeof window !== "undefined" && "Notification" in window) setPerm(Notification.permission);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
           className="relative flex size-9 items-center justify-center rounded-full text-foreground/75 md:border md:border-border md:bg-card transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-brand-soft aria-expanded:text-brand-ink md:size-10"
-          aria-label={total ? `提醒，${total} 条未处理` : "提醒"}
+          aria-label={total ? `通知与提醒，${total} 条未处理` : "通知与提醒"}
         >
-          <Bell className={cn("size-[18px]", (badges.tasks ?? 0) > 0 && "text-foreground")} />
+          <Bell className={cn("size-[18px]", ((badges.tasks ?? 0) > 0 || unreadNotifs > 0) && "text-foreground")} />
           {total > 0 && (
             <span className="absolute -top-1 -right-1">
               <CountPill count={total} />
@@ -520,51 +551,127 @@ function Reminders({ modules, badges, reload }: { modules: NavModule[]; badges: 
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[min(22rem,calc(100vw-1rem))] p-0">
-        <p className="px-4 pt-3.5 pb-2 text-base">提醒</p>
-        {due.length > 0 && (
-          <ul className="max-h-80 overflow-y-auto border-y border-border/70">
-            {due.map((t) => (
-              <li key={t.id} className="flex items-start gap-2 px-3.5 py-2.5 hover:bg-muted/40">
-                <AlarmClock className="mt-0.5 size-4 shrink-0 text-destructive" />
-                <Link
-                  href={t.link ?? (t.customerId ? `/customers/${t.customerId}` : "/todo?view=list")}
-                  onClick={() => setOpen(false)}
-                  className="min-w-0 flex-1"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <KindTag kind={t.kind} />
-                    <span className="truncate text-sm">{t.title}</span>
-                  </span>
-                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                    {[t.customerName, t.note].filter(Boolean).join(" · ") || "点击查看"}
-                  </span>
-                </Link>
-                <span className="flex shrink-0 gap-0.5">
-                  <button
-                    type="button"
-                    title="推迟到明天上午"
-                    aria-label="推迟到明天上午"
-                    onClick={() => act(runAction(snoozeTaskAction(t.id, "tomorrow")))}
-                    className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  >
-                    <Clock className="size-4" />
-                  </button>
-                  <button
-                    type="button"
-                    title="标记完成"
-                    aria-label="标记完成"
-                    onClick={() => act(runAction(toggleTaskAction(t.id, true)))}
-                    className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  >
-                    <Check className="size-4" />
-                  </button>
-                </span>
-              </li>
-            ))}
-          </ul>
+      <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1rem))] p-0">
+        <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2">
+          <p className="text-base font-medium">通知与提醒</p>
+          <div className="flex items-center gap-2 text-xs">
+            {unreadNotifs > 0 && (
+              <button
+                type="button"
+                onClick={() => act(markAllNotificationsReadAction())}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                全部已读
+              </button>
+            )}
+            <Link href="/notifications" onClick={() => setOpen(false)} className="font-medium text-primary hover:underline">
+              通知历史
+            </Link>
+          </div>
+        </div>
+        {perm === "default" && (
+          <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-xl bg-brand-soft/60 px-3 py-2 text-xs">
+            <span className="text-brand-ink">开启浏览器通知，关闭页面也能收到提醒</span>
+            <button
+              type="button"
+              disabled={enablingPush}
+              onClick={handleEnablePush}
+              className="shrink-0 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {enablingPush ? "开启中…" : "开启"}
+            </button>
+          </div>
         )}
-        <ul className="p-1.5">
+        {notifications.length > 0 && (
+          <div className="border-t border-border/70">
+            <p className="px-4 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">最近站内通知</p>
+            <ul className="max-h-56 overflow-y-auto divide-y divide-border/50">
+              {notifications.slice(0, 5).map((n) => {
+                const meta = notificationTypeMeta(n.type);
+                const unread = !n.readAt;
+                return (
+                  <li key={n.id} className={cn("flex items-start gap-2 px-3.5 py-2 hover:bg-muted/40", unread && "bg-primary/[0.03]")}>
+                    <span
+                      className={cn(
+                        "mt-1.5 size-2 shrink-0 rounded-full",
+                        unread ? (n.type === "sequence_activated" ? "bg-emerald-500" : "bg-primary") : "bg-transparent",
+                      )}
+                    />
+                    <Link
+                      href={n.link ?? "/notifications"}
+                      onClick={() => {
+                        setOpen(false);
+                        if (unread) void act(markNotificationReadAction(n.id));
+                      }}
+                      className="min-w-0 flex-1"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                            n.type === "sequence_activated"
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {meta.label}
+                        </span>
+                        <span className={cn("truncate text-sm", unread && "font-medium")}>{n.title}</span>
+                      </span>
+                      {n.body && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{n.body}</span>}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+        {due.length > 0 && (
+          <div className="border-t border-border/70">
+            <p className="px-4 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">已到点提醒</p>
+            <ul className="max-h-52 overflow-y-auto">
+              {due.map((t) => (
+                <li key={t.id} className="flex items-start gap-2 px-3.5 py-2 hover:bg-muted/40">
+                  <AlarmClock className="mt-0.5 size-4 shrink-0 text-destructive" />
+                  <Link
+                    href={t.link ?? (t.customerId ? `/customers/${t.customerId}` : "/todo?view=list")}
+                    onClick={() => setOpen(false)}
+                    className="min-w-0 flex-1"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <KindTag kind={t.kind} />
+                      <span className="truncate text-sm">{t.title}</span>
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {[t.customerName, t.note].filter(Boolean).join(" · ") || "点击查看"}
+                    </span>
+                  </Link>
+                  <span className="flex shrink-0 gap-0.5">
+                    <button
+                      type="button"
+                      title="推迟到明天上午"
+                      aria-label="推迟到明天上午"
+                      onClick={() => act(runAction(snoozeTaskAction(t.id, "tomorrow")))}
+                      className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <Clock className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      title="标记完成"
+                      aria-label="标记完成"
+                      onClick={() => act(runAction(toggleTaskAction(t.id, true)))}
+                      className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <Check className="size-4" />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <ul className="border-t border-border/70 p-1.5">
           {items.map((i) => (
             <li key={i.key}>
               <Link href={i.href} onClick={() => setOpen(false)} className="flex justify-between rounded-xl px-2.5 py-2 text-sm hover:bg-muted">
@@ -574,27 +681,40 @@ function Reminders({ modules, badges, reload }: { modules: NavModule[]; badges: 
             </li>
           ))}
         </ul>
-        {todo && (
+        <div className="flex items-center divide-x divide-border/70 border-t text-sm font-medium">
           <Link
-            href={todo.href}
+            href="/notifications"
             onClick={() => setOpen(false)}
-            className="flex items-center justify-between border-t px-3.5 py-2.5 text-sm font-medium text-primary hover:bg-muted/40"
+            className="flex flex-1 items-center justify-center gap-1 px-3 py-2.5 text-foreground/80 hover:bg-muted/40 hover:text-foreground"
           >
-            打开待办收件箱，一次处理完
-            <ChevronRight className="size-4" />
+            通知历史
           </Link>
-        )}
+          {todo && (
+            <Link
+              href={todo.href}
+              onClick={() => setOpen(false)}
+              className="flex flex-1 items-center justify-center gap-1 px-3 py-2.5 text-primary hover:bg-muted/40"
+            >
+              待办收件箱
+              <ChevronRight className="size-4" />
+            </Link>
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   );
 }
 
 const SEEN_KEY = "crm:due-seen";
+const NOTIF_SEEN_KEY = "crm:notif-seen";
 
-/** 未读数：切换页面、窗口重新获得焦点时，以及每分钟刷新一次；有新到点的提醒时弹一条通知 */
+/** 未读数：切换页面、窗口重新获得焦点时，以及每分钟刷新一次；有新通知或到点提醒时弹站内提示并调用浏览器通知 */
 function useBadges(pathname: string) {
   const [badges, setBadges] = useState<Badges>({});
   const [tick, setTick] = useState(0);
+  useEffect(() => {
+    void syncExistingPushSubscription();
+  }, []);
   useEffect(() => {
     let alive = true;
     const load = () =>
@@ -603,7 +723,11 @@ function useBadges(pathname: string) {
         .then((b: Badges | null) => {
           if (!alive || !b) return;
           setBadges(b);
-          notifyDue(b.due ?? []);
+          const allNotifs = b.notifications ?? [];
+          const unreadNotifs = allNotifs.filter((n) => !n.readAt);
+          const coveredTaskKeys = new Set(allNotifs.map((n) => n.dedupeKey).filter((k): k is string => !!k));
+          notifyInboxItems(unreadNotifs);
+          notifyDue(b.due ?? [], coveredTaskKeys);
         })
         .catch(() => {});
     void load();
@@ -618,20 +742,63 @@ function useBadges(pathname: string) {
   return [badges, () => setTick((n) => n + 1)] as const;
 }
 
-function notifyDue(due: DueReminder[]) {
+function notifyInboxItems(list: RecentNotification[]) {
+  if (!list.length) return;
+  let seen: string[] = [];
+  try {
+    seen = JSON.parse(localStorage.getItem(NOTIF_SEEN_KEY) ?? "[]");
+  } catch {}
+  const fresh = list.filter((n) => !seen.includes(n.id));
+  if (!fresh.length) return;
+  for (const n of fresh.slice(0, 3)) {
+    const href = n.link ?? "/notifications";
+    toast(n.title, {
+      icon: <Bell className={cn("size-4", n.type === "sequence_activated" ? "text-emerald-600" : "text-primary")} />,
+      description: n.body || undefined,
+      duration: 12_000,
+      action: {
+        label: "去查看",
+        onClick: () => {
+          void markNotificationReadAction(n.id);
+          window.location.assign(href);
+        },
+      },
+    });
+    void showBrowserNotification({
+      title: n.title,
+      body: n.body,
+      link: href,
+      tag: notificationTag(n.id),
+    });
+  }
+  localStorage.setItem(NOTIF_SEEN_KEY, JSON.stringify([...fresh.map((n) => n.id), ...seen].slice(0, 200)));
+}
+
+function notifyDue(due: DueReminder[], coveredTaskKeys: Set<string>) {
   let seen: string[] = [];
   try {
     seen = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]");
   } catch {}
-  // 推迟后再到点算新的一次：用 id + 时间 做键
-  const fresh = due.filter((t) => !seen.includes(`${t.id}@${t.dueAt}`));
+  // 推迟后再到点算新的一次：用 id + 时间 做键；已被站内通知覆盖的跳过避免重复弹窗
+  const fresh = due.filter((t) => {
+    const k = `${t.id}@${t.dueAt}`;
+    return !seen.includes(k) && !coveredTaskKeys.has(`task:${k}`);
+  });
   if (!fresh.length) return;
   for (const t of fresh.slice(0, 3)) {
+    const href = t.link ?? (t.customerId ? `/customers/${t.customerId}` : "/todo?view=list");
+    const desc = [t.customerName, t.note].filter(Boolean).join(" · ") || undefined;
     toast(t.title, {
       icon: <AlarmClock className="size-4 text-destructive" />,
-      description: [t.customerName, t.note].filter(Boolean).join(" · ") || undefined,
+      description: desc,
       duration: 12_000,
-      action: { label: "去处理", onClick: () => window.location.assign(t.link ?? (t.customerId ? `/customers/${t.customerId}` : "/todo?view=list")) },
+      action: { label: "去处理", onClick: () => window.location.assign(href) },
+    });
+    void showBrowserNotification({
+      title: t.title,
+      body: desc,
+      link: href,
+      tag: `crm-task-${t.id}@${t.dueAt}`,
     });
   }
   localStorage.setItem(SEEN_KEY, JSON.stringify([...fresh.map((t) => `${t.id}@${t.dueAt}`), ...seen].slice(0, 200)));

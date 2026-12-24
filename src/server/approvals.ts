@@ -6,6 +6,7 @@ import { audit } from "@/server/audit";
 import { logActivity } from "@/server/customers";
 import { allMembers } from "@/server/scope";
 import { deleteCustomers, privateRows, releaseCustomers, transferCustomers } from "@/server/customer-ops";
+import { createNotification } from "@/server/notifications";
 
 export const APPROVAL_KINDS: Record<string, string> = {
   quotation: "报价单折扣",
@@ -183,20 +184,33 @@ export async function reviewApproval(reviewer: CurrentUser, id: string, approve:
     summary: `${approve ? "通过" : "驳回"}了审批：${req.title}${note ? `（${note}）` : ""}`,
   });
   if (req.requesterId !== reviewer.id) {
-    await prisma.task
+    const dueAt = new Date();
+    const taskTitle = `审批${approve ? "通过" : "被驳回"}：${req.title}`.slice(0, 200);
+    const taskLink = link ?? "/approvals";
+    const task = await prisma.task
       .create({
         data: {
           tenantId: reviewer.tenantId,
-          title: `审批${approve ? "通过" : "被驳回"}：${req.title}`.slice(0, 200),
+          title: taskTitle,
           note: note || null,
-          dueAt: new Date(),
+          dueAt,
           kind: "approval",
-          link: link ?? "/approvals",
+          link: taskLink,
           ownerId: req.requesterId,
           createdById: reviewer.id,
         },
+        select: { id: true, dueAt: true },
       })
       .catch(() => null);
+    await createNotification({
+      tenantId: reviewer.tenantId,
+      userId: req.requesterId,
+      type: "approval",
+      title: taskTitle,
+      body: note || `${reviewer.name} ${approve ? "通过" : "驳回"}了你的审批申请`,
+      link: taskLink,
+      dedupeKey: task ? `task:${task.id}@${task.dueAt.toISOString()}` : `approval:${req.id}`,
+    }).catch(() => {});
   }
   return { ok: true, message: result };
 }

@@ -202,7 +202,7 @@ async function storeMessage(
   });
 
   const refs = parsed?.references;
-  await prisma.mailMessage.create({
+  const created = await prisma.mailMessage.create({
     data: {
       tenantId: account.tenantId,
       accountId: account.id,
@@ -225,11 +225,13 @@ async function storeMessage(
       attachments,
       ...linked,
     },
+    select: { id: true },
   });
   if (folder === "INBOX") {
     await onInboundMail({
       tenantId: account.tenantId,
       accountId: account.id,
+      mailMessageId: created.id,
       fromAddr: fromAddr.address,
       fromName: fromAddr.name ?? null,
       subject,

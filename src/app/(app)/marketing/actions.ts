@@ -4,8 +4,10 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser, type CurrentUser } from "@/server/auth";
+import { aiConfigured, aiJson, AiError } from "@/server/ai";
 import { inScope, ownedWhere } from "@/server/scope";
 import { enroll, type Recipient } from "@/server/sequences";
+import { MAX_SEQUENCE_STEPS } from "@/lib/sequences";
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
 import { countryName } from "@/lib/crm";
 
@@ -46,6 +48,18 @@ const schema = z.object({
     .string()
     .optional()
     .transform((v) => v === "on"),
+  unopenedFallback: z
+    .string()
+    .optional()
+    .transform((v) => v === "on"),
+  unopenedDelayDays: z.preprocess(
+    (v) => (v === undefined || v === null || v === "" ? 30 : v),
+    z.coerce.number().int().min(1, "至少 1 天").max(365, "最多 365 天"),
+  ),
+  unopenedMaxSends: z.preprocess(
+    (v) => (v === undefined || v === null || v === "" ? 12 : v),
+    z.coerce.number().int().min(1, "至少 1 次").max(60, "最多 60 次"),
+  ),
   steps: z
     .string()
     .transform((v, ctx) => {
@@ -56,7 +70,7 @@ const schema = z.object({
         return z.NEVER;
       }
     })
-    .pipe(z.array(stepSchema).min(1, "至少要有一封邮件").max(10, "最多 10 封")),
+    .pipe(z.array(stepSchema).min(1, "至少要有一封邮件").max(MAX_SEQUENCE_STEPS, `最多 ${MAX_SEQUENCE_STEPS} 封`)),
 });
 
 export async function saveSequenceAction(_p: ActionState, fd: FormData): Promise<ActionState & { id?: string }> {
@@ -311,4 +325,171 @@ export async function enrollAction(
   const r = await enroll(user.tenantId, sequenceId, list);
   revalidate(sequenceId);
   return summary(r);
+}
+
+// ── P2：勾选产品系列 / 型号，AI 一键生成多轮主题开发信 ──
+
+export type GenerateSequenceInput = {
+  mode: "by_item" | "three_step";
+  categoryIds: string[];
+  productIds: string[];
+  delayDays: number;
+  language: "en" | "es" | "de" | "fr" | "ar" | "ru";
+  note?: string;
+};
+
+export type GenerateSequenceResult =
+  | { ok: true; suggestedName: string; steps: { delayDays: number; subject: string; body: string }[] }
+  | { ok: false; message: string };
+
+const LANG_LABEL: Record<GenerateSequenceInput["language"], string> = {
+  en: "English",
+  es: "Spanish",
+  de: "German",
+  fr: "French",
+  ar: "Arabic",
+  ru: "Russian",
+};
+
+export async function generateSequenceStepsAction(input: GenerateSequenceInput): Promise<GenerateSequenceResult> {
+  const user = await mailUser();
+  if (!user || !can(user, "ai.use")) return { ok: false, message: "没有 AI 使用权限" };
+  if (!aiConfigured()) return { ok: false, message: "尚未配置 AI 服务（AI_API_KEY）" };
+
+  const delayDays = Math.min(90, Math.max(1, Math.round(Number(input.delayDays) || 7)));
+  const db = tenantDb(user.tenantId);
+
+  const [tenant, categories, products] = await Promise.all([
+    prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { name: true, docCompanyName: true, docWebsite: true } }),
+    input.categoryIds.length
+      ? db.productCategory.findMany({
+          where: { id: { in: input.categoryIds.slice(0, MAX_SEQUENCE_STEPS) } },
+          orderBy: { sort: "asc" },
+          include: {
+            products: {
+              where: { status: "ACTIVE" },
+              take: 5,
+              orderBy: { updatedAt: "desc" },
+              select: { sku: true, name: true, nameEn: true, model: true, spec: true, moq: true, bullets: true },
+            },
+          },
+        })
+      : Promise.resolve([]),
+    input.productIds.length
+      ? db.product.findMany({
+          where: { id: { in: input.productIds.slice(0, MAX_SEQUENCE_STEPS) } },
+          orderBy: { updatedAt: "desc" },
+          select: {
+            sku: true,
+            name: true,
+            nameEn: true,
+            model: true,
+            spec: true,
+            moq: true,
+            listingTitle: true,
+            bullets: true,
+            listingDesc: true,
+            category: { select: { name: true } },
+          },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  type TopicItem = { label: string; detail: string };
+  const topics: TopicItem[] = [];
+
+  for (const c of categories) {
+    const prodSummary = c.products
+      .map((p) => {
+        const title = p.nameEn || p.name;
+        const extras = [p.model ? `Model: ${p.model}` : "", p.spec ? `Spec: ${p.spec.slice(0, 80)}` : "", p.moq ? `MOQ: ${p.moq}` : ""]
+          .filter(Boolean)
+          .join(", ");
+        return `${title}${extras ? ` (${extras})` : ""}`;
+      })
+      .join("; ");
+    topics.push({
+      label: `产品系列：${c.name}`,
+      detail: prodSummary || c.name,
+    });
+  }
+
+  for (const p of products) {
+    const title = p.listingTitle || p.nameEn || p.name;
+    const parts = [
+      p.category?.name ? `Series: ${p.category.name}` : "",
+      p.model ? `Model: ${p.model}` : "",
+      `SKU: ${p.sku}`,
+      p.spec ? `Spec: ${p.spec.slice(0, 120)}` : "",
+      p.moq ? `MOQ: ${p.moq}` : "",
+      p.bullets.length ? `Highlights: ${p.bullets.slice(0, 3).join(" | ")}` : "",
+      p.listingDesc ? `Desc: ${p.listingDesc.slice(0, 160)}` : "",
+    ].filter(Boolean);
+    topics.push({ label: title, detail: parts.join("; ") });
+  }
+
+  const targetCount =
+    input.mode === "three_step"
+      ? 3
+      : Math.min(MAX_SEQUENCE_STEPS, Math.max(topics.length || 3, 1));
+
+  const companyName = tenant?.docCompanyName || tenant?.name || "Our company";
+  const langName = LANG_LABEL[input.language] || "English";
+
+  const system = `You are a senior B2B foreign trade cold-email copywriter.
+Generate a multi-touch outreach email sequence in ${langName}.
+Strict rules:
+1. Return ONLY valid JSON with shape:
+   {"suggestedName":"short Chinese sequence title (max 24 chars)","steps":[{"subject":"...","body":"..."}]}
+2. Generate EXACTLY ${targetCount} emails.
+3. EVERY email must have a FRESH, distinct subject line (do NOT use "Re:" on different product/theme emails) so repeated touches keep reminding the buyer of our brand from different angles.
+4. Keep each email concise (80–140 words), natural, human-sounding B2B trade style (no spammy ALL CAPS, no fake urgency, clear low-friction CTA).
+5. Use these template variables naturally where appropriate: {{first_name}}, {{company}}, {{country}}, {{sender}}.
+6. Do NOT include any unsubscribe footer or markdown formatting; plain text paragraphs separated by blank lines only.`;
+
+  const topicLines = topics.length
+    ? topics.map((t, idx) => `${idx + 1}. ${t.label} — ${t.detail}`).join("\n")
+    : "No specific product selected; write general B2B factory/supplier outreach emails.";
+
+  const modeInstruction =
+    input.mode === "three_step"
+      ? `Strategy: 3-step progressive sequence combining the selected products:
+- Email 1: Company + core product lineup introduction & catalog offer
+- Email 2: Best-selling models, quality/certification/OEM advantages & market fit for {{country}}
+- Email 3: Low-friction evaluation sample or tailored quotation offer`
+      : `Strategy: Rotate through each selected product series/model one by one (${targetCount} emails total, 1 distinct focus per email) so repeated outreach every ${delayDays} days builds strong brand & catalog recall.`;
+
+  const userPrompt = `Sender company: ${companyName}${tenant?.docWebsite ? ` (${tenant.docWebsite})` : ""}
+${modeInstruction}
+Selected product series / models:
+${topicLines}
+${input.note?.trim() ? `Extra requirements from sales rep: ${input.note.trim()}` : ""}`;
+
+  try {
+    const res = await aiJson<{ suggestedName?: string; steps?: { subject?: string; body?: string }[] }>({
+      system,
+      messages: [{ role: "user", content: userPrompt }],
+      maxTokens: Math.min(6000, 700 + targetCount * 380),
+      temperature: 0.7,
+      timeoutMs: 90_000,
+    });
+    const rawSteps = Array.isArray(res.steps) ? res.steps : [];
+    const steps = rawSteps
+      .map((s, i) => ({
+        delayDays: i === 0 ? 0 : delayDays,
+        subject: (s.subject ?? "").trim(),
+        body: (s.body ?? "").trim(),
+      }))
+      .filter((s) => s.subject && s.body)
+      .slice(0, MAX_SEQUENCE_STEPS);
+
+    if (!steps.length) return { ok: false, message: "AI 没有生成有效的邮件内容，请重试" };
+    return {
+      ok: true,
+      suggestedName: (res.suggestedName ?? "").trim().slice(0, 60) || "AI 多主题开发信序列",
+      steps,
+    };
+  } catch (e) {
+    return { ok: false, message: e instanceof AiError ? e.message : "AI 生成失败，请稍后重试" };
+  }
 }

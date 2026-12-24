@@ -12,6 +12,7 @@ import { embedPending, expireStaleMemories, suggestTeamPromotions } from "@/serv
 import { scanCustomerMemories } from "@/server/ai-extract";
 import { runSocialWatch } from "@/server/social";
 import { remindOverduePayments } from "@/server/receivables";
+import { pushDueTaskNotifications } from "@/server/notifications";
 import { reconcileWhatsapp, refreshWaAvatars, shutdownWhatsapp } from "@/server/whatsapp/runtime.mjs";
 
 const MAIL_EVERY = Number(process.env.MAIL_SYNC_MINUTES || 3) * 60_000;
@@ -126,6 +127,7 @@ const timers = [
   every(10 * 60_000, "memory-learn", learnMemories),
   every(10 * 60_000, "social", () => runSocialWatch(log)),
   every(60 * 60_000, "payment-remind", () => remindOverduePayments(log)),
+  every(30_000, "notifications", () => pushDueTaskNotifications(log)),
 ];
 
 async function stop() {

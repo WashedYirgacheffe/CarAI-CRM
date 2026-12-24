@@ -1,6 +1,8 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { prisma } from "@/server/db";
+import { createNotification } from "@/server/notifications";
+import { computeAcceleratedNextAt } from "@/lib/sequences";
 
 /** 对外访问的站点地址：追踪像素、点击跳转、退订链接都用它 */
 export function appUrl() {
@@ -26,8 +28,57 @@ export function decorateHtml(html: string, trackId: string, opts: { unsubscribe?
 
 const BOT_UA = /bot|crawler|spider|preview|scanner|barracuda|proofpoint|mimecast/i;
 
+/**
+ * 标记收件人已打开序列邮件；若原本处于「未打开月度降频」模式，自动拉回高频节奏（如 7 天）。
+ */
+async function markEnrollmentOpened(enrollmentId: string | null | undefined, now: Date) {
+  if (!enrollmentId) return;
+  const e = await prisma.mailEnrollment.findUnique({
+    where: { id: enrollmentId },
+    select: {
+      id: true,
+      status: true,
+      step: true,
+      openedAt: true,
+      lastSentAt: true,
+      nextAt: true,
+      sequence: {
+        select: {
+          unopenedFallback: true,
+          steps: { orderBy: { sort: "asc" }, select: { delayDays: true } },
+        },
+      },
+    },
+  });
+  if (!e || e.openedAt) return;
+
+  let acceleratedNextAt: Date | null = null;
+  if (e.status === "ACTIVE" && e.sequence.unopenedFallback) {
+    const nextStep = e.sequence.steps[e.step];
+    if (nextStep) {
+      acceleratedNextAt = computeAcceleratedNextAt({
+        lastSentAt: e.lastSentAt,
+        currentNextAt: e.nextAt,
+        nextStepDelayDays: nextStep.delayDays,
+        now,
+      });
+    }
+  }
+
+  await prisma.mailEnrollment.updateMany({
+    where: { id: e.id, openedAt: null },
+    data: {
+      openedAt: now,
+      ...(acceleratedNextAt ? { nextAt: acceleratedNextAt } : {}),
+    },
+  });
+}
+
 export async function recordOpen(trackId: string, ip: string | null, userAgent: string | null) {
-  const m = await prisma.mailMessage.findUnique({ where: { trackId }, select: { id: true, tenantId: true, date: true, openedAt: true } });
+  const m = await prisma.mailMessage.findUnique({
+    where: { trackId },
+    select: { id: true, tenantId: true, date: true, openedAt: true, enrollmentId: true },
+  });
   if (!m) return;
   // 发出后 3 秒内的请求多半是自己邮箱的预览或安全扫描，不算
   if (Date.now() - m.date.getTime() < 3_000 || (userAgent && BOT_UA.test(userAgent))) return;
@@ -39,12 +90,16 @@ export async function recordOpen(trackId: string, ip: string | null, userAgent: 
     }),
     prisma.mailEvent.create({ data: { tenantId: m.tenantId, messageId: m.id, type: "open", ip, userAgent: userAgent?.slice(0, 300) } }),
   ]);
+  await markEnrollmentOpened(m.enrollmentId, now).catch(() => {});
 }
 
 /** 记录点击，返回要跳转的地址；只允许跳到这封邮件正文里出现过的链接 */
 export async function recordClick(trackId: string, url: string, ip: string | null, userAgent: string | null, count = true) {
   if (!/^https?:\/\//i.test(url)) return null;
-  const m = await prisma.mailMessage.findUnique({ where: { trackId }, select: { id: true, tenantId: true, text: true, openedAt: true } });
+  const m = await prisma.mailMessage.findUnique({
+    where: { trackId },
+    select: { id: true, tenantId: true, text: true, openedAt: true, enrollmentId: true },
+  });
   if (!m || !m.text?.includes(url)) return null;
   if (count && !(userAgent && BOT_UA.test(userAgent))) {
     const now = new Date();
@@ -58,6 +113,7 @@ export async function recordClick(trackId: string, url: string, ip: string | nul
         data: { tenantId: m.tenantId, messageId: m.id, type: "click", url: url.slice(0, 1000), ip, userAgent: userAgent?.slice(0, 300) },
       }),
     ]);
+    await markEnrollmentOpened(m.enrollmentId, now).catch(() => {});
   }
   return url;
 }
@@ -91,11 +147,12 @@ const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 /**
  * 新来信的后处理（邮件同步时调用）：
  * - 退信：找到原邮件标记退信，停掉对应序列，地址加进屏蔽名单
- * - 回复：对方回了序列里的邮件（或之后任何来信），序列自动停止
+ * - 回复：对方回了序列里的邮件（或之后任何来信），序列自动停止，并建「客户激活」待办 + 站内/浏览器后台推送通知
  */
 export async function onInboundMail(m: {
   tenantId: string;
   accountId: string;
+  mailMessageId?: string | null;
   fromAddr: string;
   fromName: string | null;
   subject: string;
@@ -146,16 +203,59 @@ export async function onInboundMail(m: {
     return;
   }
 
-  // 回复：这个地址在本企业里进行中的序列都停掉
+  // 回复：这个地址在本企业里进行中的序列都停掉，并提示「已有客户激活了」
   const email = m.fromAddr.toLowerCase();
   const active = await prisma.mailEnrollment.findMany({
     where: { tenantId: m.tenantId, email, status: "ACTIVE", lastSentAt: { not: null }, sequence: { stopOnReply: true } },
-    select: { id: true },
+    select: {
+      id: true,
+      name: true,
+      company: true,
+      customerId: true,
+      sequence: { select: { id: true, name: true, ownerId: true } },
+    },
   });
-  if (active.length) {
-    await prisma.mailEnrollment.updateMany({
-      where: { id: { in: active.map((x) => x.id) } },
-      data: { status: "REPLIED", repliedAt: m.date, nextAt: null },
-    });
+  if (!active.length) return;
+
+  await prisma.mailEnrollment.updateMany({
+    where: { id: { in: active.map((x) => x.id) } },
+    data: { status: "REPLIED", repliedAt: m.date, nextAt: null },
+  });
+
+  const dueAt = new Date();
+  const mailLink = m.mailMessageId ? `/mail?id=${m.mailMessageId}` : null;
+  const replySubject = m.subject?.trim() || "(无主题)";
+
+  for (const e of active) {
+    const who = e.company || e.name || m.fromName || m.fromAddr;
+    const title = `已有客户激活：${who}`;
+    const body = `回复了「${e.sequence.name}」（主题：${replySubject}），已自动停发后续开发信，请尽快人工跟进。`;
+    const link = mailLink ?? `/marketing/${e.sequence.id}?status=REPLIED`;
+
+    const task = await prisma.task
+      .create({
+        data: {
+          tenantId: m.tenantId,
+          ownerId: e.sequence.ownerId,
+          customerId: e.customerId,
+          title: title.slice(0, 200),
+          note: body.slice(0, 500),
+          kind: "sequence_activated",
+          dueAt,
+          link,
+        },
+        select: { id: true, dueAt: true },
+      })
+      .catch(() => null);
+
+    await createNotification({
+      tenantId: m.tenantId,
+      userId: e.sequence.ownerId,
+      type: "sequence_activated",
+      title,
+      body,
+      link,
+      dedupeKey: task ? `task:${task.id}@${task.dueAt.toISOString()}` : `seq_reply:${e.id}:${m.mailMessageId ?? m.date.toISOString()}`,
+    }).catch(() => {});
   }
 }

@@ -1,4 +1,7 @@
-/** 群发 / 跟进序列：前后端共用的常量和模板渲染 */
+/** 群发 / 跟进序列：前后端共用的常量、双节奏调度纯函数和模板渲染 */
+
+export const MAX_SEQUENCE_STEPS = 24;
+const DAY_MS = 86_400_000;
 
 export const SEQUENCE_VARS = [
   { key: "first_name", label: "名", sample: "John" },
@@ -31,15 +34,124 @@ export function firstName(name?: string | null) {
 export const ENROLLMENT_STATUS: Record<string, { label: string; tone: "primary" | "success" | "muted" | "warning" | "danger" }> = {
   ACTIVE: { label: "进行中", tone: "primary" },
   COMPLETED: { label: "已发完", tone: "muted" },
-  REPLIED: { label: "已回复", tone: "success" },
+  REPLIED: { label: "已回复（激活）", tone: "success" },
   BOUNCED: { label: "退信", tone: "danger" },
   UNSUBSCRIBED: { label: "已退订", tone: "warning" },
+  ABANDONED: { label: "已放弃", tone: "muted" },
   STOPPED: { label: "已停止", tone: "muted" },
   FAILED: { label: "发送失败", tone: "danger" },
 };
 
+/**
+ * 发送完当前这封邮件后，计算收件人的下一步状态、步数索引和下次发送时间。
+ * - 已打开（或未开启未打开降频）：按序列步骤正常递增，发完所有步骤即 COMPLETED。
+ * - 始终未打开 且 开启未打开降频：按 unopenedDelayDays 降频循环轮推各主题；累计发出达 unopenedMaxSends 次后自动 ABANDONED。
+ */
+export function computeNextSchedule(params: {
+  currentStep: number;
+  prevSentCount: number;
+  openedAt: Date | null;
+  steps: { delayDays: number }[];
+  unopenedFallback: boolean;
+  unopenedDelayDays: number;
+  unopenedMaxSends: number;
+  now: Date;
+}): {
+  status: "ACTIVE" | "COMPLETED" | "ABANDONED";
+  step: number;
+  sentCount: number;
+  nextAt: Date | null;
+} {
+  const sentCount = params.prevSentCount + 1;
+  const totalSteps = params.steps.length;
+  if (totalSteps === 0) {
+    return { status: "COMPLETED", step: params.currentStep + 1, sentCount, nextAt: null };
+  }
+
+  // 始终未打开且开启「未打开自动降频」
+  if (params.unopenedFallback && !params.openedAt) {
+    const maxSends = Math.max(1, params.unopenedMaxSends);
+    if (sentCount >= maxSends) {
+      return { status: "ABANDONED", step: params.currentStep + 1, sentCount, nextAt: null };
+    }
+    const nextStep = (params.currentStep + 1) % totalSteps;
+    const delayDays = Math.max(1, params.unopenedDelayDays);
+    return {
+      status: "ACTIVE",
+      step: nextStep,
+      sentCount,
+      nextAt: new Date(params.now.getTime() + delayDays * DAY_MS),
+    };
+  }
+
+  // 正常高频节奏（已打开，或未开启降频）
+  const nextStep = params.currentStep + 1;
+  const next = params.steps[nextStep];
+  if (!next) {
+    return { status: "COMPLETED", step: nextStep, sentCount, nextAt: null };
+  }
+  return {
+    status: "ACTIVE",
+    step: nextStep,
+    sentCount,
+    nextAt: new Date(params.now.getTime() + Math.max(0, next.delayDays) * DAY_MS),
+  };
+}
+
+/**
+ * 处于「未打开月度降频」的收件人突然打开了邮件时，把原本排在 30 天后的 nextAt 自动拉回正常高频间隔（如 7 天）。
+ * 返回需要更新的新 nextAt；若无需拉前则返回 null。
+ */
+export function computeAcceleratedNextAt(params: {
+  lastSentAt: Date | null;
+  currentNextAt: Date | null;
+  nextStepDelayDays: number;
+  now: Date;
+}): Date | null {
+  if (!params.lastSentAt || !params.currentNextAt) return null;
+  const targetMs = params.lastSentAt.getTime() + Math.max(0, params.nextStepDelayDays) * DAY_MS;
+  const acceleratedMs = Math.max(params.now.getTime(), targetMs);
+  if (acceleratedMs + 60_000 < params.currentNextAt.getTime()) {
+    return new Date(acceleratedMs);
+  }
+  return null;
+}
+
+export type SequencePreset = {
+  key: string;
+  name: string;
+  unopenedFallback?: boolean;
+  unopenedDelayDays?: number;
+  unopenedMaxSends?: number;
+  steps: { delayDays: number; subject: string; body: string }[];
+};
+
 /** 新建序列时可一键套用的模板 */
-export const SEQUENCE_PRESETS: { key: string; name: string; steps: { delayDays: number; subject: string; body: string }[] }[] = [
+export const SEQUENCE_PRESETS: SequencePreset[] = [
+  {
+    key: "nurture",
+    name: "外贸多主题养客（每周换主题 + 未打开月度唤醒）",
+    unopenedFallback: true,
+    unopenedDelayDays: 30,
+    unopenedMaxSends: 12,
+    steps: [
+      {
+        delayDays: 0,
+        subject: "{{company}} x reliable medical device manufacturer (CE / FDA)",
+        body: "Hi {{first_name}},\n\nThis is {{sender}}. We specialize in manufacturing medical devices with CE & FDA certificates and OEM/ODM support for distributors in {{country}}.\n\nWould you like me to share our latest product catalog and factory price list?\n\nBest regards,\n{{sender}}",
+      },
+      {
+        delayDays: 7,
+        subject: "New models & bestseller lineup for {{country}} distributors",
+        body: "Hi {{first_name}},\n\nSharing our top-selling product series this quarter — several partners in {{country}} are restocking these models for upcoming tenders and retail channels.\n\nLet me know which series fits {{company}} best, and I'll send detailed specs and MOQ.\n\nBest regards,\n{{sender}}",
+      },
+      {
+        delayDays: 7,
+        subject: "Free evaluation sample for {{company}}?",
+        body: "Hi {{first_name}},\n\nIf you'd like to inspect build quality and packaging firsthand before comparing suppliers, we can arrange a sample unit for {{company}} this week.\n\nJust reply with your preferred model and I'll take care of the rest.\n\nBest regards,\n{{sender}}",
+      },
+    ],
+  },
   {
     key: "cold",
     name: "开发信 · 3 封跟进",

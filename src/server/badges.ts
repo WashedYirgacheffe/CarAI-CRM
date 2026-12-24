@@ -51,6 +51,45 @@ export type DueReminder = {
   customerName: string | null;
 };
 
+export type RecentNotification = {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  link: string | null;
+  dedupeKey: string | null;
+  readAt: string | null;
+  createdAt: string;
+};
+
+/** 顶栏铃铛里列出的最近站内通知（最近 8 条）与未读数 */
+export async function getRecentNotifications(user: CurrentUser): Promise<{ items: RecentNotification[]; unread: number }> {
+  const [rows, unread] = await Promise.all([
+    prisma.notification.findMany({
+      where: { tenantId: user.tenantId, userId: user.id },
+      orderBy: { createdAt: "desc" },
+      take: 8,
+      select: { id: true, type: true, title: true, body: true, link: true, dedupeKey: true, readAt: true, createdAt: true },
+    }),
+    prisma.notification.count({
+      where: { tenantId: user.tenantId, userId: user.id, readAt: null },
+    }),
+  ]);
+  return {
+    unread,
+    items: rows.map((n) => ({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      body: n.body,
+      link: n.link,
+      dedupeKey: n.dedupeKey,
+      readAt: n.readAt?.toISOString() ?? null,
+      createdAt: n.createdAt.toISOString(),
+    })),
+  };
+}
+
 /** 顶栏铃铛里列出的到点提醒（最近 6 条） */
 export async function getDueReminders(user: CurrentUser): Promise<DueReminder[]> {
   const rows = await prisma.task.findMany({

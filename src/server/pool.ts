@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "@/server/db";
+import { createNotification } from "@/server/notifications";
 import { customerFilterWhere } from "@/server/customer-where";
 import { pickSegmentFilters } from "@/lib/segments";
 import type { Prisma } from "@/generated/prisma/client";
@@ -188,6 +189,18 @@ export async function recyclePool(tenantId: string) {
         }),
         prisma.customer.updateMany({ where: { tenantId, id: { in: soon.map((c) => c.id) } }, data: { poolWarnedAt: now } }),
       ]);
+      for (const c of soon) {
+        const title = `客户「${c.name}」将于 ${fmt.format(c.poolDueAt!)} ${POOL_TASK_SUFFIX}`;
+        await createNotification({
+          tenantId,
+          userId: c.ownerId!,
+          type: "pool_warn",
+          title,
+          body: "请尽快联系或写跟进记录，避免客户被自动回收到公海",
+          link: `/customers/${c.id}`,
+          dedupeKey: `pool_warn:${c.id}:${c.poolDueAt!.toISOString().slice(0, 10)}`,
+        }).catch(() => {});
+      }
     }
   }
   return due.length;

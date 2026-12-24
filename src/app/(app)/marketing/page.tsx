@@ -151,14 +151,15 @@ export default async function MarketingPage() {
                         {s.status === "ACTIVE" ? <StatusBadge name="发送中" color="emerald" /> : <StatusBadge name="已暂停" color="amber" />}
                       </span>
                       <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                        {s._count.steps} 封 · {s.account.email} · {formatDate(s.updatedAt, user.timezone)}
+                        {s._count.steps} 封主题 · {s.account.email}
+                        {s.unopenedFallback ? ` · 未打开每${s.unopenedDelayDays}天` : ""} · {formatDate(s.updatedAt, user.timezone)}
                       </span>
                     </span>
-                    {cell("收件人", String(st?.recipients ?? 0), st?.active ? `${st.active} 进行中` : undefined)}
+                    {cell("收件人", String(st?.recipients ?? 0), st?.reached ? `${st.reached} 已触达` : undefined)}
                     {cell("已发出", String(st?.sent ?? 0), st?.bounced ? `${st.bounced} 退信` : undefined)}
                     {cell("打开率", pct(st?.opened ?? 0, st?.sent ?? 0))}
                     <span className="hidden md:contents">{cell("点击率", pct(st?.clicked ?? 0, st?.sent ?? 0))}</span>
-                    {cell("回复率", pct(st?.replied ?? 0, st?.recipients ?? 0), st?.replied ? `${st.replied} 位` : undefined)}
+                    {cell("回复激活", pct(st?.replied ?? 0, st?.reached || st?.recipients || 0), st?.replied ? `${st.replied} 位激活` : undefined)}
                   </Link>
                 </li>
               );
