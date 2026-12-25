@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Sparkles } from "@/components/icons";
+import { Bot } from "@/components/icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/native-select";
@@ -95,7 +95,7 @@ export function AiWriter({
         )}
       >
         <span className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink">
-          <Sparkles className="size-3.5" /> AI
+          <Bot className="size-3.5" /> AI
         </span>
         {original && btn("reply", "生成回复")}
         {btn("compose", "要点扩写")}
@@ -123,7 +123,7 @@ export function AiWriter({
         <div className="rounded-md border bg-background p-2">
           <p className="max-h-64 overflow-y-auto text-sm whitespace-pre-wrap">
             {result}
-            {busy && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-brand align-middle" aria-hidden />}
+            {busy && <span className="ml-0.5 inline-block h-3.5 w-0.5 animate-[ac-blink_1s_steps(2,start)_infinite] rounded-px bg-brand align-middle" aria-hidden />}
           </p>
           <div className={cn("mt-2 flex gap-1.5", busy && "pointer-events-none opacity-50")}>
             <Button

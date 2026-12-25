@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { LoaderCircle, Package, Search, Sparkles } from "@/components/icons";
+import { Bot, LoaderCircle, Package, Search } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -92,14 +92,14 @@ export function AiSequenceDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 border-brand/40 bg-brand-soft/40 text-brand-ink hover:bg-brand-soft">
-          <Sparkles className="size-3.5" />
+          <Bot className="size-3.5" />
           AI 按产品一键生成
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Sparkles className="size-4 text-brand-ink" />
+            <Bot className="size-4 text-brand-ink" />
             AI 按产品系列 / 型号生成多轮开发信
           </DialogTitle>
           <DialogDescription>
@@ -179,8 +179,8 @@ export function AiSequenceDialog({
                       type="button"
                       onClick={() => toggleSet(setCatIds, c.id)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors",
-                        checked ? "border-brand bg-brand-soft font-medium text-brand-ink" : "border-border hover:bg-muted",
+                        "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                        checked ? "border-brand bg-brand-soft text-brand-ink" : "border-border hover:bg-muted",
                       )}
                     >
                       <Package className="size-3" />
@@ -212,8 +212,10 @@ export function AiSequenceDialog({
                       <label key={p.id} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-xs hover:bg-muted/40">
                         <Checkbox checked={checked} onCheckedChange={() => toggleSet(setProdIds, p.id)} />
                         <span className="min-w-0 flex-1 truncate font-medium">{p.nameEn || p.name}</span>
-                        <span className="shrink-0 text-muted-foreground">
-                          {[p.model, p.sku, p.categoryId ? catNameById.get(p.categoryId) : null].filter(Boolean).join(" · ")}
+                        <span className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                          {[p.model, p.sku, p.categoryId ? catNameById.get(p.categoryId) : null].filter(Boolean).map((v, vi) => (
+                            <span key={vi}>{v}</span>
+                          ))}
                         </span>
                       </label>
                     );
@@ -247,7 +249,7 @@ export function AiSequenceDialog({
               取消
             </Button>
             <Button type="button" onClick={generate} disabled={pending}>
-              {pending ? <LoaderCircle className="size-4" /> : <Sparkles className="size-4" />}
+              {pending ? <LoaderCircle className="size-4" /> : <Bot className="size-4" />}
               {pending ? "AI 生成中…" : `生成 ${expectedCount} 封开发信`}
             </Button>
           </div>

@@ -32,7 +32,7 @@ export default async function RolesPage() {
 
   return (
     <>
-      <PageHeader title="角色权限" description="功能权限决定能用哪些菜单和操作，数据范围决定能看到谁的数据；配好角色后可直接为角色成员生成 AI 一键接入提示词。" />
+      <PageHeader title="角色权限" description="配置功能权限与数据可见范围" />
       <RoleEditor
         baseUrl={baseUrl}
         cliEnabled={tenant.cliEnabled}

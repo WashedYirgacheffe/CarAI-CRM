@@ -11,13 +11,13 @@ import {
   Check,
   ChevronDown,
   Link2,
+  Bot,
   Link2Off,
   MailOpen,
   MessageSquareText,
   MoreHorizontal,
   Pin,
   PinOff,
-  Sparkles,
 } from "@/components/icons";
 import { aiTargetOf, sendToAi } from "@/components/ai/ai-context-menu";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -180,7 +180,7 @@ export function ChatListItem({ c, backHref, ai }: { c: ChatRow; backHref: string
             ? ([
                 {
                   label: chatAi[0].label,
-                  icon: Sparkles,
+                  icon: Bot,
                   onSelect: () => rowRef.current && sendToAi(aiTargetOf(rowRef.current), chatAi[0].message),
                 },
                 "sep",

@@ -297,8 +297,8 @@ export function AgentProfile({
               aria-checked={value.size === s.px}
               onClick={() => set({ size: s.px })}
               className={cn(
-                "h-7 rounded-md px-3 transition-colors",
-                value.size === s.px ? "bg-brand-soft font-medium text-brand-ink" : "text-foreground/70 hover:text-foreground",
+                "h-7 rounded-md px-3 font-medium transition-colors",
+                value.size === s.px ? "bg-brand-soft text-brand-ink" : "text-foreground/70 hover:text-foreground",
               )}
               style={{ fontSize: s.px - 1 }}
             >

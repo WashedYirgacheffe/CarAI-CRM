@@ -2,7 +2,7 @@
 
 import { useRef, useState, type ComponentType, type ReactNode } from "react";
 import { ContextMenu as CM, DropdownMenu as DM } from "radix-ui";
-import { Eye, Languages, Sparkles } from "@/components/icons";
+import { Bot, Eye, Languages } from "@/components/icons";
 import { aiPrompts, aiTargetOf, sendToAi, type AiTarget } from "@/components/ai/ai-context-menu";
 import { cn } from "@/lib/utils";
 
@@ -58,7 +58,7 @@ function AiItems({
       </Item>
       {list.map((a, i) => (
         <Item key={a.label} className={item} onSelect={() => sendToAi(t, a.message)}>
-          {a === p.translate ? <Languages /> : <Sparkles className={cn(i < (extra?.length ?? 0) && "!text-brand")} />}
+          {a === p.translate ? <Languages /> : <Bot className={cn(i < (extra?.length ?? 0) && "!text-brand")} />}
           <span className="flex-1">{a.label}</span>
         </Item>
       ))}

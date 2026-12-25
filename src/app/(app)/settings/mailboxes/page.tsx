@@ -23,7 +23,7 @@ export default async function Page() {
     <>
       <PageHeader
         title="邮箱绑定"
-        description="绑定你的工作邮箱后，收件箱和已发送会每隔几分钟自动同步；和客户的往来邮件自动归档到客户动态，陌生询盘自动建成线索。"
+        description="绑定工作邮箱后自动同步收发，并按联系人归档到客户或线索"
       />
       <MailboxManager
         tz={user.timezone}

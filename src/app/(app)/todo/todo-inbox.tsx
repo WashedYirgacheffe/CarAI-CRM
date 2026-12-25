@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlarmClock, Check, Clock, Mail, MessageCircle, Reply, type LucideIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -59,8 +59,17 @@ function ago(iso: string, now: number) {
 
 export function TodoInbox({ items, tz }: { items: TodoItem[]; tz: string }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [now] = useState(() => Date.now());
-  const [filter, setFilter] = useState<TodoItem["kind"] | "">("");
+  const rawKind = searchParams.get("kind");
+  const filter: TodoItem["kind"] | "" = rawKind === "task" || rawKind === "mail" || rawKind === "wa" ? rawKind : "";
+  const setFilter = (k: TodoItem["kind"] | "") => {
+    const next = new URLSearchParams(searchParams.toString());
+    if (k) next.set("kind", k);
+    else next.delete("kind");
+    const qs = next.toString();
+    router.replace(qs ? `/todo?${qs}` : "/todo", { scroll: false });
+  };
   const [gone, setGone] = useState<Set<string>>(() => new Set());
   const [, startTransition] = useTransition();
 
@@ -195,7 +204,7 @@ function Row({
           </div>
           <div className="relative z-10 flex shrink-0 items-center gap-1">
             {i.reply ? (
-              <Button asChild size="sm" className="rounded-full">
+              <Button asChild size="sm" variant="outline" className="rounded-full">
                 <Link href={i.reply}>
                   <Reply /> <span className="max-sm:hidden">回复</span>
                 </Link>

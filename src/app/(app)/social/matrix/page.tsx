@@ -233,7 +233,7 @@ export default async function SocialMatrixPage({ searchParams }: PageProps<"/soc
                         title={watching ? "桌面版常驻着这个账号，新私信几秒内到收件箱" : undefined}
                         className="ml-1.5 inline-flex items-center gap-1 rounded bg-sky-50 px-1.5 py-px text-sky-700 hover:underline dark:bg-sky-950 dark:text-sky-300"
                       >
-                        {watching && <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />}
+                        {watching && <span className="size-1.5 rounded-full bg-emerald-500" />}
                         {watching ? "实时收私信中" : "收私信"}
                       </Link>
                     )}

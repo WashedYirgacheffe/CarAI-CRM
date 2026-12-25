@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
+import { EmptyState } from "@/components/crm/empty-state";
 import { StatusBadge } from "@/components/crm/bits";
 import { Pager } from "@/components/crm/customer-filters";
 import { can, requireUser } from "@/server/auth";
@@ -63,8 +64,8 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/approv
         title="审批"
         description={
           reviewer
-            ? "报价单 / 订单折扣超限、退公海、删除和转移客户的申请。通过后系统自动执行，结果会提醒申请人。"
-            : "你提交的审批申请。审批规则由管理员在「设置 → 审批规则」里配置。"
+            ? "通过后自动执行并通知申请人"
+            : "查看你提交的审批进度"
         }
       />
       <div className="surface">
@@ -88,9 +89,9 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/approv
         </nav>
 
         {rows.length === 0 ? (
-          <p className="px-4 py-16 text-center text-sm text-muted-foreground">
+          <EmptyState className="py-12">
             {tab === "todo" ? "没有待审批的申请" : tab === "done" ? "还没有处理过的审批" : "你还没有提交过审批"}
-          </p>
+          </EmptyState>
         ) : (
           <ul className="divide-y divide-border/60">
             {rows.map((r) => {
@@ -111,13 +112,14 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/approv
                       {tab !== "todo" && <StatusBadge name={st.label} color={st.color} />}
                     </p>
                     {r.reason && <p className="text-sm text-foreground/80">理由：{r.reason}</p>}
-                    <p className="text-xs text-muted-foreground">
-                      {nameOf.get(r.requesterId) ?? "已删除的成员"} 提交于 {formatDateTime(r.createdAt, tz)}
+                    <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+                      <span>
+                        {nameOf.get(r.requesterId) ?? "已删除的成员"} 提交于 {formatDateTime(r.createdAt, tz)}
+                      </span>
                       {r.reviewedAt && (
-                        <>
-                          {" · "}
+                        <span>
                           {nameOf.get(r.reviewerId ?? "") ?? "—"} {r.status === "APPROVED" ? "通过" : "驳回"}于 {formatDateTime(r.reviewedAt, tz)}
-                        </>
+                        </span>
                       )}
                     </p>
                     {r.reviewNote && <p className="text-xs text-foreground/70">审批意见：{r.reviewNote}</p>}

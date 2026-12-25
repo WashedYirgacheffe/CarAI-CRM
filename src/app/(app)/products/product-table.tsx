@@ -9,12 +9,13 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldGroup, FieldLabel, FieldDescription } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/crm/mobile-list";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ClickableTableRow, RowChevronCell, RowChevronHead } from "@/components/crm/clickable-row";
 import { NativeSelect } from "@/components/native-select";
 import { PageHeader } from "@/components/page-header";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { StatusBadge } from "@/components/crm/bits";
 import { ConfirmDialog } from "@/components/crm/confirm-dialog";
 import { GalleryUpload, ImageUpload, VideoUpload, Thumb } from "@/components/crm/image-upload";
@@ -135,7 +136,7 @@ export function ProductTable({
         description={description}
         actions={
           manage && (
-            <Button size="sm" onClick={() => setEditing({ unit: "pcs", currency: "USD", status: "ACTIVE" })}>
+            <Button onClick={() => setEditing({ unit: "pcs", currency: "USD", status: "ACTIVE" })}>
               <Plus /> 添加产品
             </Button>
           )
@@ -156,17 +157,14 @@ export function ProductTable({
           {rows.map((p) => (
             <MobileCard
               key={p.id}
+              href={`/products/${p.id}`}
               leading={<Thumb src={p.imageUrl} alt={p.name} />}
-              title={
-                <Link href={`/products/${p.id}`} className="text-left">
-                  {p.name}
-                </Link>
-              }
+              title={p.name}
               sub={
-                <>
-                  <span className="tabular-nums">{p.sku}</span>
-                  {p.nameEn && ` · ${p.nameEn}`}
-                </>
+                <span className="flex items-center gap-2">
+                  <span className="shrink-0 tabular-nums">{p.sku}</span>
+                  {p.nameEn && <span className="truncate">{p.nameEn}</span>}
+                </span>
               }
               aside={
                 <span className="text-sm font-medium whitespace-nowrap tabular-nums">
@@ -176,7 +174,7 @@ export function ProductTable({
               }
               footer={
                 <>
-                  {p.status === "ACTIVE" ? <StatusBadge name="在售" color="emerald" /> : <StatusBadge name="停售" color="slate" />}
+                  {p.status === "INACTIVE" && <StatusBadge name="停售" color="slate" />}
                   {p.categoryName && <span className="text-xs text-muted-foreground">{p.categoryName}</span>}
                   {manage && <span className="ml-auto">{menu(p)}</span>}
                 </>
@@ -184,9 +182,9 @@ export function ProductTable({
             >
               <MobileMeta
                 items={[
-                  (p.model || p.spec) && ["规格", [p.model, p.spec].filter(Boolean).join(" · ")],
+                  (p.model || p.spec) && ["规格", [p.model, p.spec].filter(Boolean).join(" ")],
                   p.moq != null && ["MOQ", p.moq],
-                  p.cartonQty && ["包装", `${p.cartonQty} ${p.unit}/箱${p.cartonSize ? ` · ${p.cartonSize}` : ""}`],
+                  p.cartonQty && ["包装", [ `${p.cartonQty} ${p.unit}/箱`, p.cartonSize ].filter(Boolean).join(" ")],
                 ]}
               />
             </MobileCard>
@@ -204,18 +202,19 @@ export function ProductTable({
                 <TableHead>包装</TableHead>
                 <TableHead>状态</TableHead>
                 {manage && <TableHead className="w-10" />}
+                <RowChevronHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
+                  <TableCell colSpan={manage ? 9 : 8} className="py-12 text-center text-muted-foreground">
                     {manage ? "还没有产品，点右上角「添加产品」建立产品库" : "还没有产品"}
                   </TableCell>
                 </TableRow>
               )}
               {rows.map((p) => (
-                <TableRow key={p.id}>
+                <ClickableTableRow key={p.id} href={`/products/${p.id}`}>
                   <TableCell className="pl-4">
                     <div className="flex items-center gap-3">
                       <Thumb src={p.imageUrl} alt={p.name} />
@@ -223,16 +222,16 @@ export function ProductTable({
                         <Link href={`/products/${p.id}`} className="block max-w-64 truncate font-medium hover:text-primary">
                           {p.name}
                         </Link>
-                        <p className="max-w-64 truncate text-xs text-muted-foreground">
-                          <span className="tabular-nums">{p.sku}</span>
-                          {p.nameEn && ` · ${p.nameEn}`}
+                        <p className="flex max-w-64 items-center gap-2 truncate text-xs text-muted-foreground">
+                          <span className="shrink-0 tabular-nums">{p.sku}</span>
+                          {p.nameEn && <span className="truncate">{p.nameEn}</span>}
                         </p>
                       </div>
                     </div>
                   </TableCell>
                   <TableCell className="text-muted-foreground">{p.categoryName ?? "—"}</TableCell>
                   <TableCell>
-                    <p className="max-w-56 truncate text-sm">{[p.model, p.spec].filter(Boolean).join(" · ") || "—"}</p>
+                    <p className="max-w-56 truncate text-sm">{[p.model, p.spec].filter(Boolean).join(" ") || "—"}</p>
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap tabular-nums">
                     {p.currency} {formatPrice(p.price)}
@@ -241,13 +240,18 @@ export function ProductTable({
                   <TableCell className="text-right tabular-nums">{p.moq ?? "—"}</TableCell>
                   <TableCell className="text-sm whitespace-nowrap text-muted-foreground">
                     {p.cartonQty ? `${p.cartonQty} ${p.unit}/箱` : "—"}
-                    {p.cartonSize && ` · ${p.cartonSize}`}
+                    {p.cartonSize && <span className="ml-2">{p.cartonSize}</span>}
                   </TableCell>
                   <TableCell>
-                    {p.status === "ACTIVE" ? <StatusBadge name="在售" color="emerald" /> : <StatusBadge name="停售" color="slate" />}
+                    {p.status === "ACTIVE" ? (
+                      <span className="text-xs text-muted-foreground">在售</span>
+                    ) : (
+                      <StatusBadge name="停售" color="slate" />
+                    )}
                   </TableCell>
                   {manage && <TableCell>{menu(p)}</TableCell>}
-                </TableRow>
+                  <RowChevronCell />
+                </ClickableTableRow>
               ))}
             </TableBody>
           </Table>
@@ -374,9 +378,11 @@ export function ProductForm({ product: p, categories, onDone }: { product: Parti
           </Field>
         </div>
         <Field>
-          <FieldLabel htmlFor="p-cost">成本价（CNY）</FieldLabel>
+          <FieldLabel htmlFor="p-cost" className="flex items-center gap-1.5">
+            成本价（CNY）
+            <FieldHelp text="仅内部可见，不会出现在报价单或订单上。" />
+          </FieldLabel>
           <Input id="p-cost" name="costPrice" type="number" min={0} step="0.0001" defaultValue={p.costPrice ?? ""} className="sm:w-48" />
-          <FieldDescription>仅内部可见，不会出现在单据上</FieldDescription>
           <FieldErrors state={state} name="costPrice" />
         </Field>
         <div className="grid gap-4 sm:grid-cols-4">

@@ -66,7 +66,7 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
     <>
       <PageHeader
         title="通知中心"
-        description="完整保留所有站内通知历史，并支持通过浏览器后台推送实时触达（关闭页面也不错过）"
+        description="查看站内通知历史并管理浏览器后台推送"
         actions={<NotificationHeaderActions hasUnread={unreadCount > 0} hasRead={readCount > 0} />}
       />
 
@@ -82,8 +82,8 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
                 key={t.key || "all"}
                 href={t.key ? `/notifications?tab=${t.key}` : "/notifications"}
                 className={cn(
-                  "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm",
-                  active ? "bg-accent font-medium text-accent-foreground" : "text-foreground/80 hover:bg-muted",
+                  "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
+                  active ? "bg-accent text-accent-foreground" : "text-foreground/80 hover:bg-muted",
                 )}
               >
                 {t.label}

@@ -2,9 +2,11 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ArchiveRestore, Check, MoreHorizontal, Pencil, Pin, Plus, Trash2, TriangleAlert, Users, X } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/crm/empty-state";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -62,7 +64,17 @@ const fmt = (iso: string) => {
 export type MemoryStats = { live: number; used: number; idle: number; unconfirmed: number };
 
 export function MemoryManager({ items, admin, stats }: { items: MemoryItem[]; admin: boolean; stats: MemoryStats }) {
-  const [tab, setTab] = useState<Tab>("personal");
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawTab = searchParams.get("tab");
+  const tab: Tab = rawTab === "customer" || rawTab === "team" || rawTab === "archived" ? rawTab : "personal";
+  const setTab = (nextTab: Tab) => {
+    const next = new URLSearchParams(searchParams.toString());
+    if (nextTab === "personal") next.delete("tab");
+    else next.set("tab", nextTab);
+    const qs = next.toString();
+    router.replace(qs ? `/settings/memory?${qs}` : "/settings/memory", { scroll: false });
+  };
   const [adding, setAdding] = useState(false);
   const groups = useMemo(() => {
     const live = items.filter((m) => m.status !== "archived");
@@ -127,7 +139,11 @@ export function MemoryManager({ items, admin, stats }: { items: MemoryItem[]; ad
                 ))}
               </ul>
             ) : (
-              !adding && <p className="surface px-4 py-8 text-center text-sm text-balance text-muted-foreground">{EMPTY[t]}</p>
+              !adding && (
+                <div className="surface px-4 py-6">
+                  <EmptyState>{EMPTY[t]}</EmptyState>
+                </div>
+              )
             )}
           </TabsContent>
         ))}
@@ -144,17 +160,17 @@ function sourceBadge(m: MemoryItem) {
       <>
         <Badge variant="warning">待管理员确认</Badge>
         {m.promotedFrom > 1 && (
-          <Badge variant="outline">
-            <Users /> {m.promotedFrom} 位同事都记过
-          </Badge>
+          <span className="inline-flex items-center gap-1 text-muted-foreground">
+            <Users className="size-3" /> {m.promotedFrom} 位同事记过
+          </span>
         )}
       </>
     );
-  if (m.confirmed) return <Badge variant="success">已确认</Badge>;
-  if (m.source === "user_said") return <Badge variant="brand">你说的</Badge>;
+  if (m.confirmed) return <span>已确认</span>;
+  if (m.source === "user_said") return <span>你说的</span>;
   return (
-    <Badge variant="outline" title="AI 只把它当参考，不会当规矩。确认后才算数">
-      {m.source === "outside" ? "从邮件 / 消息看到的" : "AI 发现的"}
+    <Badge variant="warning" title="AI 只把它当参考，不会当规矩。确认后才算数">
+      {m.source === "outside" ? "来自往来消息（待确认）" : "AI 发现（待确认）"}
     </Badge>
   );
 }
@@ -280,7 +296,7 @@ function MemoryForm({ memory, scope, admin, onDone }: { memory?: MemoryItem; sco
           <X /> 取消
         </Button>
         <Button type="submit" size="sm" disabled={pending}>
-          {pending ? "保存中…" : "保存"}
+          {pending ? "保存中…" : memory ? "保存记忆" : "添加记忆"}
         </Button>
       </div>
     </form>

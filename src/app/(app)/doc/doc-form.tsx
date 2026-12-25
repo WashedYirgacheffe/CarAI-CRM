@@ -40,8 +40,8 @@ export function Chip({ on, onClick, children, title }: { on?: boolean; onClick: 
       aria-pressed={!!on}
       onClick={onClick}
       className={cn(
-        "max-w-full truncate rounded-full border px-2.5 py-[3px] text-[12px] leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        on ? "border-brand bg-brand-soft font-medium text-brand" : "border-line2 bg-card text-muted-foreground hover:border-foreground/25 hover:text-foreground",
+        "max-w-full truncate rounded-full border px-2.5 py-[3px] text-[12px] leading-5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        on ? "border-brand bg-brand-soft text-brand" : "border-line2 bg-card text-muted-foreground hover:border-foreground/25 hover:text-foreground",
       )}
     >
       {children}

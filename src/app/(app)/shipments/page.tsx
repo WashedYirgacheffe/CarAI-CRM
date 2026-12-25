@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/crm/mobile-list";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ClickableTableRow, RowChevronCell, RowChevronHead } from "@/components/crm/clickable-row";
 import { StatusBadge } from "@/components/crm/bits";
 import { Pager } from "@/components/crm/customer-filters";
 import { InsightCard, InsightRow } from "@/components/crm/insights";
@@ -92,7 +93,10 @@ export default async function ShipmentsPage({ searchParams }: PageProps<"/shipme
 
   return (
     <>
-      <PageHeader title="物流" description="所有订单的发货批次：订舱、装柜、开船、到港、签收。新建批次请到订单详情页。" />
+      <PageHeader
+        title="物流"
+        description="按订单发货批次跟踪订舱、开船与到港进度"
+      />
       <InsightRow>
         <InsightCard title="在途批次" value={String(openCount)} hint="还没签收的发货批次" />
         <InsightCard title="7 天内开船" value={String(departing)} hint="按 ETD，提前确认截关和单证" />
@@ -142,15 +146,16 @@ export default async function ShipmentsPage({ searchParams }: PageProps<"/shipme
                 href={`/orders/${s.order.id}#shipment-${s.id}`}
                 title={s.customer.name}
                 sub={
-                  <span className="tabular-nums">
-                    {s.order.no} · {s.no}
+                  <span className="flex items-center gap-2 tabular-nums">
+                    <span>{s.order.no}</span>
+                    <span>{s.no}</span>
                   </span>
                 }
                 aside={<StatusBadge name={st.label} color={st.color} />}
               >
                 <MobileMeta
                   items={[
-                    ["方式", [shipMode(s.mode), s.carrier].filter(Boolean).join(" · ")],
+                    ["方式", [shipMode(s.mode), s.carrier].filter(Boolean).join(" ")],
                     ["提单 / 单号", s.blNo || s.trackingNo || "—"],
                     ["ETD", day(s.atd ?? s.etd)],
                     ["ETA", day(s.ata ?? s.eta), isLate(s) ? "text-rose-600" : undefined],
@@ -173,12 +178,13 @@ export default async function ShipmentsPage({ searchParams }: PageProps<"/shipme
                 <TableHead>ETA</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>负责人</TableHead>
+                <RowChevronHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
+                  <TableCell colSpan={10} className="py-12 text-center text-muted-foreground">
                     {q ? "没有符合条件的发货批次" : tab === "open" ? "没有在途的发货批次" : "还没有发货批次，在订单详情页的「物流」里新建"}
                   </TableCell>
                 </TableRow>
@@ -187,7 +193,7 @@ export default async function ShipmentsPage({ searchParams }: PageProps<"/shipme
                 const st = shipmentStatus(s.status, s.mode);
                 const link = trackingLink(s);
                 return (
-                  <TableRow key={s.id}>
+                  <ClickableTableRow key={s.id} href={`/orders/${s.order.id}#shipment-${s.id}`}>
                     <TableCell className="pl-4 whitespace-nowrap">
                       <Link href={`/orders/${s.order.id}#shipment-${s.id}`} className="font-medium tabular-nums hover:text-primary hover:underline">
                         {s.no}
@@ -229,7 +235,8 @@ export default async function ShipmentsPage({ searchParams }: PageProps<"/shipme
                       <StatusBadge name={st.label} color={st.color} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap">{s.order.owner?.name ?? "—"}</TableCell>
-                  </TableRow>
+                    <RowChevronCell />
+                  </ClickableTableRow>
                 );
               })}
             </TableBody>

@@ -15,7 +15,6 @@ import {
   Scale,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Star,
   TriangleAlert,
 } from "@/components/icons";
@@ -167,7 +166,7 @@ function GradePickerCard({
         </div>
         {hasRec && card.items.length > 1 && (
           <Button size="xs" variant="brand" disabled={batchBusy} onClick={(e) => void applyAllRecommended(e.currentTarget)}>
-            {batchBusy ? <LoaderCircle className="size-3.5" /> : <Sparkles className="size-3.5" />}
+            {batchBusy ? <LoaderCircle className="size-3.5" /> : <CheckCircle2 className="size-3.5" />}
             一键采纳 AI 推荐
           </Button>
         )}
@@ -1041,8 +1040,8 @@ function LeadRulesConfigCard({ card }: { card: Extract<RichCard, { kind: "lead_r
                   type="button"
                   onClick={() => toggleIntent(o.value)}
                   className={cn(
-                    "rounded-full border px-2.5 py-0.5 transition-colors",
-                    on ? "border-brand bg-brand-soft font-medium text-brand-ink" : "border-border bg-card text-foreground/75 hover:bg-muted",
+                    "rounded-full border px-2.5 py-0.5 font-medium transition-colors",
+                    on ? "border-brand bg-brand-soft text-brand-ink" : "border-border bg-card text-foreground/75 hover:bg-muted",
                   )}
                 >
                   {o.label}

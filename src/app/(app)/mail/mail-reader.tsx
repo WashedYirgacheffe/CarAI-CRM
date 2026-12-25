@@ -6,15 +6,16 @@ import { HeroPage, HeroText, markBack } from "@/lib/nav-hero";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Bot,
   ChevronLeft,
   Inbox,
   Forward,
   Languages,
   LoaderCircle,
+  PenLine,
   Reply,
   ReplyAll,
   RotateCw,
-  Sparkles,
   Star,
   UserPlus,
   Link2,
@@ -364,7 +365,7 @@ export function MailReader({
           {canAi && m.folder === "INBOX" && (
             <div className="rounded-xl border border-transparent bg-brand-soft/40 px-3.5 py-2.5 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <Sparkles className="size-4 text-brand-ink" />
+                <Bot className="size-4 text-brand-ink" />
                 <span className="text-xs font-medium text-brand-ink">AI 摘要</span>
                 {priority && m.aiPriority !== "low" && (
                   <span
@@ -373,7 +374,7 @@ export function MailReader({
                       m.aiPriority === "high" ? "bg-rose-500 text-white" : "bg-amber-100 text-amber-800",
                     )}
                   >
-                    {m.aiPriority === "high" ? "高优先 · 尽快回复" : "中优先"}
+                    {m.aiPriority === "high" ? "高优先，尽快回复" : "中优先"}
                   </span>
                 )}
                 {intent && <span className={cn("rounded-md border px-2 py-0.5 text-[11px] font-medium", intent.cls)}>{intent.label}</span>}
@@ -412,8 +413,8 @@ export function MailReader({
                     aria-checked={mode === x.key}
                     onClick={() => setMode(x.key)}
                     className={cn(
-                      "h-7 rounded-[10px] px-3 text-xs transition-colors max-md:h-8 max-md:px-3.5 max-md:text-[13px]",
-                      mode === x.key ? "bg-card font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                      "h-7 rounded-[10px] px-3 text-xs font-medium transition-colors max-md:h-8 max-md:px-3.5 max-md:text-[13px]",
+                      mode === x.key ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
                     )}
                   >
                     {x.label}
@@ -472,7 +473,7 @@ export function MailReader({
               variant="outline"
               onClick={() => window.dispatchEvent(new CustomEvent("crm:ai-ask", { detail: { message: "帮我起草这封邮件的回复" } }))}
             >
-              <Sparkles className="text-brand-ink" /> 让 AI 起草回复
+              <PenLine className="text-brand-ink" /> 让 AI 起草回复
             </Button>
           )}
           <Button asChild variant="ghost">
@@ -554,8 +555,9 @@ function TrackPanel({ track: t, tz }: { track: NonNullable<ReaderMessage["track"
       {t.events.length > 0 && (
         <ul className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
           {t.events.slice(0, 6).map((e, i) => (
-            <li key={i} className="truncate tabular-nums">
-              {formatDateTime(e.at, tz)} · {e.type === "click" ? `点击 ${e.url}` : "打开"}
+            <li key={i} className="flex items-center gap-2 truncate tabular-nums">
+              <span className="shrink-0">{formatDateTime(e.at, tz)}</span>
+              <span className="truncate">{e.type === "click" ? `点击 ${e.url}` : "打开"}</span>
             </li>
           ))}
         </ul>

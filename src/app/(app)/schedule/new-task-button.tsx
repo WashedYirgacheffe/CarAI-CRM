@@ -10,7 +10,7 @@ export function NewTaskButton({ tz, customers }: { tz: string; customers: { id: 
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button size="sm" onClick={() => setOpen(true)}>
+      <Button onClick={() => setOpen(true)}>
         <Plus /> 新建提醒
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>

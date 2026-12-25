@@ -143,7 +143,7 @@ function FilterLink({ href, active, children }: { href: string; active: boolean;
   return (
     <Link
       href={href}
-      className={cn("rounded-md px-3 py-1 transition-colors", active ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:text-foreground")}
+      className={cn("rounded-md px-3 py-1 font-medium transition-colors", active ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground")}
     >
       {children}
     </Link>

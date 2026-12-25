@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/crm/mobile-list";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ClickableTableRow, RowChevronCell, RowChevronHead } from "@/components/crm/clickable-row";
 import { StatusBadge } from "@/components/crm/bits";
 import { Pager } from "@/components/crm/customer-filters";
 import { requirePermission } from "@/server/auth";
@@ -198,7 +199,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
 
   return (
     <>
-      <PageHeader title="回款" description="所有订单的收款记录汇总。登记收款请到订单详情页。" />
+      <PageHeader title="回款" />
       <InsightRow>
         <InsightCard title="本月回款" value={yuan(monthIn)} hint={`${today.slice(0, 4)} 年至今 ${yuan(yearIn)}`}>
           <MiniColumns data={monthlyIn.map((v, i) => ({ label: monthLabel(months[i]), value: v }))} money empty="近 12 个月没有收款" />
@@ -210,10 +211,11 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
           action={{ href: "/payments?tab=due", label: "查看" }}
         >
           <Meter value={liveTotal - dueCny} max={liveTotal} tone="var(--chart-2)" label="已收占订单额" />
-          <p className="mt-2 text-xs text-muted-foreground">
-            已收{" "}
-            <span className="font-medium text-foreground tabular-nums">{liveTotal ? Math.round(((liveTotal - dueCny) / liveTotal) * 100) : 0}%</span>{" "}
-            · 订单额 {yuan(liveTotal)}
+          <p className="mt-2 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground tabular-nums">
+            <span>
+              已收 <span className="font-medium text-foreground">{liveTotal ? Math.round(((liveTotal - dueCny) / liveTotal) * 100) : 0}%</span>
+            </span>
+            <span>订单额 {yuan(liveTotal)}</span>
           </p>
         </InsightCard>
         <InsightCard
@@ -288,8 +290,9 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                   href={`/orders/${it.order.id}`}
                   title={it.order.customer.name}
                   sub={
-                    <span className="tabular-nums">
-                      {it.order.no} · {it.label}
+                    <span className="flex items-center gap-2 tabular-nums">
+                      <span className="shrink-0">{it.order.no}</span>
+                      <span className="truncate">{it.label}</span>
                     </span>
                   }
                   aside={<AgingTag days={it.overdueDays} dueDate={it.dueDate} />}
@@ -310,11 +313,11 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                   href={`/orders/${p.order.id}`}
                   title={p.order.customer.name}
                   sub={
-                    <>
+                    <span className="flex flex-wrap items-center gap-x-2">
                       <span className="tabular-nums">{p.order.no}</span>
-                      {p.method && ` · ${p.method}`}
-                      {p.remark && ` · ${p.remark}`}
-                    </>
+                      {p.method && <span>{p.method}</span>}
+                      {p.remark && <span className="truncate">{p.remark}</span>}
+                    </span>
                   }
                   aside={
                     <span className="text-sm font-medium whitespace-nowrap text-emerald-700 tabular-nums">
@@ -359,18 +362,19 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                   <TableHead className="text-right">欠款</TableHead>
                   <TableHead className="text-right">折人民币</TableHead>
                   <TableHead>负责人</TableHead>
+                  <RowChevronHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {instSlice.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
+                    <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
                       没有应收款
                     </TableCell>
                   </TableRow>
                 )}
                 {instSlice.map((it) => (
-                  <TableRow key={it.key}>
+                  <ClickableTableRow key={it.key} href={`/orders/${it.order.id}`}>
                     <TableCell className="pl-4">
                       <Link href={`/orders/${it.order.id}`} className="font-medium tabular-nums hover:text-primary hover:underline">
                         {it.order.no}
@@ -393,7 +397,8 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                       {yuan(it.due * Number(it.order.exchangeRate))}
                     </TableCell>
                     <TableCell className="whitespace-nowrap">{it.order.owner?.name ?? "—"}</TableCell>
-                  </TableRow>
+                    <RowChevronCell />
+                  </ClickableTableRow>
                 ))}
               </TableBody>
             </Table>
@@ -409,18 +414,19 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                   <TableHead>方式</TableHead>
                   <TableHead>备注</TableHead>
                   <TableHead>负责人</TableHead>
+                  <RowChevronHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {payRows.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
+                    <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
                       {q || from || to ? "没有符合条件的收款记录" : "还没有收款记录，在订单详情页登记收款后会出现在这里"}
                     </TableCell>
                   </TableRow>
                 )}
                 {payRows.map((p) => (
-                  <TableRow key={p.id}>
+                  <ClickableTableRow key={p.id} href={`/orders/${p.order.id}`}>
                     <TableCell className="pl-4 whitespace-nowrap tabular-nums">{formatDate(p.receivedAt, tz)}</TableCell>
                     <TableCell>
                       <Link href={`/orders/${p.order.id}`} className="font-medium tabular-nums hover:text-primary hover:underline">
@@ -442,7 +448,8 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                     <TableCell className="whitespace-nowrap">{p.method ?? "—"}</TableCell>
                     <TableCell className="max-w-56 truncate text-muted-foreground">{p.remark ?? ""}</TableCell>
                     <TableCell className="whitespace-nowrap">{p.order.owner?.name ?? "—"}</TableCell>
-                  </TableRow>
+                    <RowChevronCell />
+                  </ClickableTableRow>
                 ))}
               </TableBody>
             </Table>
@@ -458,12 +465,13 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                   <TableHead>状态</TableHead>
                   <TableHead>下单 / 交货</TableHead>
                   <TableHead>负责人</TableHead>
+                  <RowChevronHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {dueSlice.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
+                    <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
                       没有待收款的订单
                     </TableCell>
                   </TableRow>
@@ -471,7 +479,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                 {dueSlice.map((o) => {
                   const st = orderStatus(o.status);
                   return (
-                    <TableRow key={o.id}>
+                    <ClickableTableRow key={o.id} href={`/orders/${o.id}`}>
                       <TableCell className="pl-4">
                         <Link href={`/orders/${o.id}`} className="font-medium tabular-nums hover:text-primary hover:underline">
                           {o.no}
@@ -495,7 +503,8 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
                         </span>
                       </TableCell>
                       <TableCell className="whitespace-nowrap">{o.owner?.name ?? "—"}</TableCell>
-                    </TableRow>
+                      <RowChevronCell />
+                    </ClickableTableRow>
                   );
                 })}
               </TableBody>

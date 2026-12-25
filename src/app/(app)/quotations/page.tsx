@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/crm/mobile-list";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ClickableTableRow, RowChevronCell, RowChevronHead } from "@/components/crm/clickable-row";
 import { StatusBadge } from "@/components/crm/bits";
 import { Pager } from "@/components/crm/customer-filters";
 import { DocFilters } from "@/components/crm/doc-filters";
@@ -78,10 +79,9 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
     <>
       <PageHeader
         title="报价单"
-        description="多币种报价，打印或另存为 PDF 发给客户；客户确认后一键转订单。"
         actions={
           can(user, "quotation.create") && (
-            <Button size="sm" asChild>
+            <Button asChild>
               <Link href="/quotations/new">
                 <Plus /> 新建报价单
               </Link>
@@ -90,7 +90,16 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
         }
       />
       <InsightRow>
-        <InsightCard title="本月报价额" value={yuan(monthly[11])} hint={`近 12 个月 ${sent.length} 份 · ${yuan(monthly.reduce((a, b) => a + b, 0))}`}>
+        <InsightCard
+          title="本月报价额"
+          value={yuan(monthly[11])}
+          hint={
+            <span className="flex flex-wrap gap-x-2.5 tabular-nums">
+              <span>近 12 个月 {sent.length} 份</span>
+              <span>{yuan(monthly.reduce((a, b) => a + b, 0))}</span>
+            </span>
+          }
+        >
           <MiniColumns data={monthly.map((v, i) => ({ label: monthLabel(months[i]), value: v }))} money empty="近 12 个月没有发出报价" />
         </InsightCard>
         <InsightCard title="报价状态" value={`${byStatus.reduce((n, x) => n + x._count._all, 0)} 份`} hint="点一项筛选">
@@ -107,9 +116,9 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
           />
         </InsightCard>
         <InsightCard
-          title="成交转化 · 近 12 个月"
+          title="成交转化"
           value={decided.length ? `${Math.round((won.length / decided.length) * 100)}%` : "—"}
-          hint={`已有结果 ${decided.length} 份，接受 / 转订单 ${won.length} 份`}
+          hint={`近 12 个月 ${decided.length} 份有结果，${won.length} 份成交`}
         >
           <Meter value={won.length} max={decided.length} tone="var(--chart-2)" label="成交转化率" />
           <p className="mt-2 text-xs text-muted-foreground">成交金额 {yuan(won.reduce((n, q) => n + cny(q), 0))}</p>
@@ -139,10 +148,10 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
                 href={`/quotations/${q.id}`}
                 title={q.buyerName}
                 sub={
-                  <>
-                    <span className="tabular-nums">{q.no}</span>
-                    {q.title && ` · ${q.title}`}
-                  </>
+                  <span className="flex items-center gap-2">
+                    <span className="shrink-0 tabular-nums">{q.no}</span>
+                    {q.title && <span className="truncate">{q.title}</span>}
+                  </span>
                 }
                 aside={<StatusBadge name={st.label} color={st.color} />}
               >
@@ -169,12 +178,13 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
                 <TableHead>报价日期</TableHead>
                 <TableHead>有效期至</TableHead>
                 <TableHead>负责人</TableHead>
+                <RowChevronHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={7} className="py-12 text-center text-muted-foreground">
+                  <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
                     {filters.q || filters.status || filters.owner ? "没有符合条件的报价单" : "还没有报价单，可以在客户详情页或右上角新建"}
                   </TableCell>
                 </TableRow>
@@ -183,7 +193,7 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
                 const st = quotationStatus(q.status);
                 const expired = (q.status === "DRAFT" || q.status === "SENT") && isPast(q.validUntil);
                 return (
-                  <TableRow key={q.id}>
+                  <ClickableTableRow key={q.id} href={`/quotations/${q.id}`}>
                     <TableCell className="pl-4">
                       <Link href={`/quotations/${q.id}`} className="font-medium tabular-nums hover:text-primary hover:underline">
                         {q.no}
@@ -207,7 +217,8 @@ export default async function QuotationsPage({ searchParams }: PageProps<"/quota
                       {q.validUntil ? formatDate(q.validUntil, tz) : "—"}
                     </TableCell>
                     <TableCell className="text-muted-foreground">{q.owner?.name ?? "—"}</TableCell>
-                  </TableRow>
+                    <RowChevronCell />
+                  </ClickableTableRow>
                 );
               })}
             </TableBody>

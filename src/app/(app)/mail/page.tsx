@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { EmptyState } from "@/components/crm/empty-state";
-import { Inbox, Mail, MailWarning, Paperclip, PenSquare, Search, Send, Star, UserRound, Sparkles } from "@/components/icons";
+import { Bot, Inbox, Mail, MailWarning, Paperclip, PenSquare, Search, Send, Star, UserRound } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { WaAvatar } from "@/components/crm/wa-avatar";
 import { waListTime } from "@/lib/wa-time";
@@ -163,8 +163,8 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
               key={b.key}
               href={href({ box: b.key, page: 1, id: null })}
               className={cn(
-                "flex items-center gap-2 rounded-[10px] px-3 py-1.5 text-sm",
-                box === b.key ? "bg-sidebar-accent font-medium" : "hover:bg-muted",
+                "flex items-center gap-2 rounded-[10px] px-3 py-1.5 text-sm font-medium",
+                box === b.key ? "bg-sidebar-accent text-foreground" : "text-foreground/75 hover:bg-muted",
               )}
             >
               <b.icon className="size-4" /> {b.label}
@@ -182,7 +182,7 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
           <div className="space-y-0.5">
             <Link
               href={href({ acc: null, page: 1, id: null })}
-              className={cn("block truncate rounded-[10px] px-3 py-1 text-sm", !acc ? "bg-sidebar-accent font-medium" : "hover:bg-muted")}
+              className={cn("block truncate rounded-[10px] px-3 py-1 text-sm font-medium", !acc ? "bg-sidebar-accent text-foreground" : "text-foreground/75 hover:bg-muted")}
             >
               全部邮箱
             </Link>
@@ -192,8 +192,8 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
                 href={href({ acc: a.id, page: 1, id: null })}
                 title={a.lastError ?? a.email}
                 className={cn(
-                  "flex items-center gap-1.5 truncate rounded-[10px] px-3 py-1 text-sm",
-                  acc === a.id ? "bg-sidebar-accent font-medium" : "hover:bg-muted",
+                  "flex items-center gap-1.5 truncate rounded-[10px] px-3 py-1 text-sm font-medium",
+                  acc === a.id ? "bg-sidebar-accent text-foreground" : "text-foreground/75 hover:bg-muted",
                 )}
               >
                 <span
@@ -297,7 +297,7 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
                     data-mail-id={m.id}
                     className={cn(
                       "relative flex gap-3 px-4 py-3 hover:bg-muted/60 lg:block lg:px-3 lg:py-2.5",
-                      !m.seen && "bg-primary/[0.035] before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-primary",
+                      !m.seen && "bg-primary/[0.035]",
                       selectedId === m.id && "bg-sidebar-accent",
                     )}
                   >
@@ -329,7 +329,7 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
                       </HeroText>
                       {m.aiSummary && m.folder === "INBOX" ? (
                         <p className="line-clamp-2 text-xs text-foreground/75" title={m.snippet ?? undefined}>
-                          <Sparkles className="mr-0.5 inline size-3 -translate-y-px text-brand" />
+                          <Bot className="mr-1 inline size-3 -translate-y-px text-brand" />
                           {m.aiSummary}
                         </p>
                       ) : (
@@ -359,8 +359,11 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
         </ul>
         {pages > 1 && (
           <div className="flex items-center justify-between border-t px-3 py-2 text-xs text-muted-foreground">
-            <span>
-              共 {total} 封 · 第 {page}/{pages} 页
+            <span className="flex items-center gap-2 tabular-nums">
+              <span>共 {total} 封</span>
+              <span>
+                第 {page}/{pages} 页
+              </span>
             </span>
             <span className="flex gap-1">
               {page > 1 && (
@@ -420,9 +423,10 @@ export default async function MailPage({ searchParams }: PageProps<"/mail">) {
             }}
           />
         ) : (
-          <div className="m-auto text-center text-sm text-muted-foreground">
-            <Mail className="mx-auto mb-2 size-8 opacity-40" />
-            选择一封邮件阅读
+          <div className="m-auto">
+            <EmptyState icon={Mail} compact>
+              选择一封邮件阅读
+            </EmptyState>
           </div>
         )}
       </section>
@@ -441,7 +445,7 @@ function TrackChip({ opens, clicks, bounced }: { opens: number; clicks: number; 
       )}
     >
       {opens ? `已打开 ${opens} 次` : "未打开"}
-      {clicks > 0 && <span>· 点击 {clicks}</span>}
+      {clicks > 0 && <span className="ml-1">点击 {clicks}</span>}
     </span>
   );
 }

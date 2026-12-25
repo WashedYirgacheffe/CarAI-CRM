@@ -37,7 +37,9 @@ export function ProfileForm({ name, phone, avatarUrl }: { name: string; phone: s
           <Input id="p-phone" name="phone" defaultValue={phone} />
         </Field>
         <div>
-          <Button type="submit" disabled={pending}>保存</Button>
+          <Button type="submit" disabled={pending}>
+            {pending ? "保存中…" : "保存基本信息"}
+          </Button>
         </div>
       </FieldGroup>
     </form>
@@ -68,7 +70,9 @@ export function PasswordForm() {
           <FieldErrors state={state} name="confirm" />
         </Field>
         <div>
-          <Button type="submit" disabled={pending}>修改密码</Button>
+          <Button type="submit" variant="outline" disabled={pending}>
+            {pending ? "更新中…" : "更新密码"}
+          </Button>
         </div>
       </FieldGroup>
     </form>

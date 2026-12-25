@@ -208,10 +208,10 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
   ];
 
   const money = (n: number) => formatMoney(n, "CNY");
-  const kpis: { icon: LucideIcon; label: string; value: number | string; hint?: string; strong?: boolean; color: AgentPresetColor }[] = [
-    { color: "amber", icon: Inbox, label: "新增询盘", value: leads.length, hint: `已转客户 ${converted} · ${pct(converted, leads.length)}` },
+  const kpis: { icon: LucideIcon; label: string; value: number | string; hint?: React.ReactNode; strong?: boolean; color: AgentPresetColor }[] = [
+    { color: "amber", icon: Inbox, label: "新增询盘", value: leads.length, hint: `已转客户 ${converted}（${pct(converted, leads.length)}）` },
     { color: "sky", icon: UserPlus, label: "新增客户", value: customers.length, hint: "期间新建档" },
-    { color: "green", icon: MessagesSquare, label: "跟进次数", value: follows.length, hint: `邮件 ${mailOut} · WA ${waOut} 条发出` },
+    { color: "green", icon: MessagesSquare, label: "跟进次数", value: follows.length, hint: `邮件 ${mailOut} 封，WA ${waOut} 条` },
     { color: "indigo", icon: FileText, label: "报价单", value: quotes.length, hint: money(quoteAmount) },
     { color: "violet", icon: ShoppingCart, label: "成交订单", value: orders.length, hint: money(orderAmount), strong: true },
     { color: "teal", icon: Wallet, label: "回款", value: money(paidAmount), hint: `占成交额 ${pct(paidAmount, orderAmount)}` },
@@ -221,7 +221,15 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
     <>
       <PageHeader
         title="团队数据"
-        description={`${range.from} 至 ${range.to} · ${ids ? `数据范围内 ${members.length} 名成员` : "全公司"} · 金额按单据汇率折合人民币`}
+        description={
+          <span className="flex flex-wrap items-center gap-x-3">
+            <span className="tabular-nums">
+              {range.from} 至 {range.to}
+            </span>
+            <span>{ids ? `数据范围内 ${members.length} 名成员` : "全公司"}</span>
+            <span>金额按单据汇率折合人民币</span>
+          </span>
+        }
         actions={
           <div className="flex w-full flex-wrap items-center gap-2 md:w-auto">
             <nav

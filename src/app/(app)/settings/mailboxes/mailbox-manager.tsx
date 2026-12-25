@@ -10,10 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { NativeSelect } from "@/components/native-select";
 import { ConfirmDialog } from "@/components/crm/confirm-dialog";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { runAction, useActionForm } from "@/hooks/use-action-form";
 import { formatDateTime } from "@/lib/crm";
 import { deleteMailAccountAction, saveMailAccountAction, syncNowAction, toggleMailAccountAction } from "@/app/(app)/mail/actions";
@@ -270,10 +270,10 @@ function AccountForm({ account, presets, onDone }: { account: Partial<Account>; 
         </Field>
         <Field orientation="horizontal">
           <Checkbox id="mb-lead" name="autoLead" defaultChecked={account.autoLead ?? true} />
-          <div>
-            <FieldLabel htmlFor="mb-lead">陌生来信自动建线索</FieldLabel>
-            <FieldDescription>匹配不到客户、也不是群发通知的来信，自动建成你名下的线索。</FieldDescription>
-          </div>
+          <FieldLabel htmlFor="mb-lead" className="flex items-center gap-1.5">
+            陌生来信自动建线索
+            <FieldHelp text="匹配不到客户、也不是群发通知的来信，自动建成你名下的线索。" />
+          </FieldLabel>
         </Field>
       </FieldGroup>
       <DialogFooter>

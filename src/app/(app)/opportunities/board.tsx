@@ -2,7 +2,7 @@
 
 import { useOptimistic, useState, useTransition } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Building2, CalendarDays, ChevronsRight, MoreHorizontal, Pencil, Plus, Trash2, UserRound } from "@/components/icons";
 import { ActionSheet, SwipeRow } from "@/components/crm/swipe-row";
 import { Button } from "@/components/ui/button";
@@ -75,6 +75,7 @@ export function OpportunityBoard({
   opportunities: Opp[];
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [editing, setEditing] = useState<EditableOpportunity | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overStage, setOverStage] = useState<string | null>(null);
@@ -96,7 +97,13 @@ export function OpportunityBoard({
   const openOpps = opps.filter((o) => kindOf(o) === "OPEN");
   const wonOpps = opps.filter((o) => kindOf(o) === "WON");
   const openStages = stages.filter((s) => s.kind === "OPEN").map((s) => s.id);
-  const [pickedStage, setPickedStage] = useState<string | null>(null);
+  const urlStage = searchParams.get("stage");
+  const pickedStage = urlStage && stages.some((s) => s.id === urlStage) ? urlStage : null;
+  const setPickedStage = (id: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    next.set("stage", id);
+    router.replace(`/opportunities?${next.toString()}`, { scroll: false });
+  };
   const [sheetOpp, setSheetOpp] = useState<Opp | null>(null);
   const mobileStage = pickedStage ?? (stages.find((s) => opps.some((o) => o.stageId === s.id)) ?? stages[0])?.id;
   const mobileItems = opps.filter((o) => o.stageId === mobileStage);
@@ -240,14 +247,32 @@ export function OpportunityBoard({
       />
 
       <InsightRow>
-        <InsightCard title="进行中金额" value={yuan(openCny)} hint={`${openOpps.length} 个商机 · 加权预测 ${yuan(openWeighted)}`}>
+        <InsightCard
+          title="进行中金额"
+          value={yuan(openCny)}
+          hint={
+            <span className="flex flex-wrap gap-x-2.5 tabular-nums">
+              <span>{openOpps.length} 个商机</span>
+              <span>加权预测 {yuan(openWeighted)}</span>
+            </span>
+          }
+        >
           <Meter value={openWeighted} max={openCny} label="加权预测占进行中金额" />
           <p className="mt-2 text-xs text-muted-foreground">加权 = 金额 × 所在阶段赢率，折人民币</p>
         </InsightCard>
         <InsightCard
-          title="预计成交 · 未来 6 个月"
+          title="未来 6 个月预计成交"
           value={yuan(forecast.reduce((n, f) => n + f.value, 0))}
-          hint={overdue.length || undated ? `${overdue.length} 个已过预计日期 · ${undated} 个未填` : "按预计成交月份，加权金额"}
+          hint={
+            overdue.length || undated ? (
+              <span className="flex flex-wrap gap-x-2.5 tabular-nums">
+                <span>{overdue.length} 个已过预计日期</span>
+                <span>{undated} 个未填</span>
+              </span>
+            ) : (
+              "按预计成交月份，加权金额"
+            )
+          }
         >
           <MiniColumns data={forecast} money empty="没有填写预计成交日期的商机" />
         </InsightCard>
@@ -267,9 +292,16 @@ export function OpportunityBoard({
           />
         </InsightCard>
         <InsightCard
-          title={`赢单率 · 近 ${closedDays} 天`}
+          title={`近 ${closedDays} 天赢单率`}
           value={closed ? `${Math.round((wonOpps.length / closed) * 100)}%` : "—"}
-          hint={`赢 ${wonOpps.length} 个 ${yuan(sum(wonOpps))} · 输 ${lostOpps.length} 个`}
+          hint={
+            <span className="flex flex-wrap gap-x-2.5 tabular-nums">
+              <span>
+                赢 {wonOpps.length} 个 {yuan(sum(wonOpps))}
+              </span>
+              <span>输 {lostOpps.length} 个</span>
+            </span>
+          }
         >
           <Meter value={wonOpps.length} max={closed} tone="var(--chart-2)" label="赢单率" />
         </InsightCard>

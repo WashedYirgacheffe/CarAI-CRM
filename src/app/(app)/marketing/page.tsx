@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Mail, Plus, Send } from "@/components/icons";
+import { ChevronRight, Mail, Plus, Send } from "@/components/icons";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/crm/empty-state";
 import { InsightCard, InsightRow } from "@/components/crm/insights";
 import { StatusBadge } from "@/components/crm/bits";
 import { Meter } from "@/components/dashboard/viz";
@@ -62,23 +63,32 @@ export default async function MarketingPage() {
   const oneOpened = oneToOne.filter((m) => m.openCount > 0).length;
 
   const newButton = accounts ? (
-    <Button size="sm" asChild>
+    <Button asChild>
       <Link href="/marketing/new">
         <Plus /> 新建序列
       </Link>
     </Button>
   ) : (
-    <Button size="sm" variant="outline" asChild>
+    <Button variant="outline" asChild>
       <Link href="/settings/mailboxes">先绑定邮箱</Link>
     </Button>
   );
 
   return (
     <>
-      <PageHeader title="邮件营销" description="群发开发信、报价后自动跟进：按间隔天数依次发送，客户回复、退信或退订就自动停" actions={newButton} />
+      <PageHeader title="邮件营销" description="按节奏自动发送开发信与跟进邮件，客户回复或退订时自动停止" actions={newButton} />
 
       <InsightRow>
-        <InsightCard title="序列已发出" value={total.sent.toLocaleString()} hint={`${total.recipients} 位收件人 · ${total.active} 位进行中`} />
+        <InsightCard
+          title="序列已发出"
+          value={total.sent.toLocaleString()}
+          hint={
+            <span className="flex flex-wrap gap-x-2.5 tabular-nums">
+              <span>{total.recipients} 位收件人</span>
+              <span>{total.active} 位进行中</span>
+            </span>
+          }
+        />
         <InsightCard title="打开率" value={pct(total.opened, total.sent)} hint={`点击率 ${pct(total.clicked, total.sent)}`}>
           <Meter value={total.opened} max={total.sent} label="打开率" />
         </InsightCard>
@@ -86,7 +96,7 @@ export default async function MarketingPage() {
           <Meter value={total.replied} max={total.recipients} tone="var(--chart-2)" label="回复率" />
         </InsightCard>
         <InsightCard
-          title="一对一邮件打开率 · 近 30 天"
+          title="近 30 天单发打开率"
           value={pct(oneOpened, oneToOne.length)}
           hint={oneToOne.length ? `${oneToOne.length} 封里 ${oneOpened} 封被打开` : "从邮件页发出的单封邮件"}
         >
@@ -95,16 +105,10 @@ export default async function MarketingPage() {
       </InsightRow>
 
       {sequences.length === 0 ? (
-        <section className="surface px-5 py-12 text-center">
-          <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-            <Send className="size-5" />
-          </span>
-          <h2 className="mt-4 text-base font-medium">还没有营销序列</h2>
-          <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-            从模板开始：写好几封邮件和间隔天数，选客户或线索加入，系统在工作时间自动发出，并追踪打开和回复。
-          </p>
+        <section className="surface px-5 py-10 text-center">
+          <EmptyState icon={Send}>按节奏自动跟进客户，并追踪打开与回复</EmptyState>
           {accounts ? (
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <div className="mt-2 flex flex-wrap justify-center gap-2">
               {SEQUENCE_PRESETS.map((p) => (
                 <Button key={p.key} variant="outline" size="sm" asChild>
                   <Link href={`/marketing/new?preset=${p.key}`}>{p.name}</Link>
@@ -112,7 +116,7 @@ export default async function MarketingPage() {
               ))}
             </div>
           ) : (
-            <Button className="mt-5" size="sm" asChild>
+            <Button className="mt-2" size="sm" asChild>
               <Link href="/settings/mailboxes">
                 <Mail /> 绑定邮箱后开始
               </Link>
@@ -121,13 +125,14 @@ export default async function MarketingPage() {
         </section>
       ) : (
         <section className="surface overflow-hidden">
-          <div className="hidden grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(0,1fr))] gap-4 border-b border-border/70 px-5 py-2.5 text-xs text-muted-foreground md:grid">
+          <div className="hidden grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(0,1fr))_1.25rem] gap-4 border-b border-border/70 px-5 py-2.5 text-xs text-muted-foreground md:grid">
             <span>序列</span>
             <span className="text-right">收件人</span>
             <span className="text-right">已发出</span>
             <span className="text-right">打开率</span>
             <span className="text-right">点击率</span>
             <span className="text-right">回复率</span>
+            <span aria-hidden />
           </div>
           <ul className="divide-y divide-border/70">
             {sequences.map((s) => {
@@ -143,23 +148,29 @@ export default async function MarketingPage() {
                 <li key={s.id}>
                   <Link
                     href={`/marketing/${s.id}`}
-                    className="grid grid-cols-4 gap-x-3 gap-y-3 px-4 py-3.5 text-sm transition-colors hover:bg-muted/50 md:grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(0,1fr))] md:items-center md:px-5"
+                    className="group grid grid-cols-4 gap-x-3 gap-y-3 px-4 py-3.5 text-sm transition-colors hover:bg-muted/50 md:grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(0,1fr))_1.25rem] md:items-center md:px-5"
                   >
                     <span className="col-span-4 min-w-0 md:col-span-1">
                       <span className="flex items-center gap-2">
                         <span className="truncate font-medium">{s.name}</span>
-                        {s.status === "ACTIVE" ? <StatusBadge name="发送中" color="emerald" /> : <StatusBadge name="已暂停" color="amber" />}
+                        {s.status !== "ACTIVE" && <StatusBadge name="已暂停" color="amber" />}
                       </span>
-                      <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                        {s._count.steps} 封主题 · {s.account.email}
-                        {s.unopenedFallback ? ` · 未打开每${s.unopenedDelayDays}天` : ""} · {formatDate(s.updatedAt, user.timezone)}
+                      <span className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-xs text-muted-foreground">
+                        <span>{s._count.steps} 封主题</span>
+                        <span className="truncate">{s.account.email}</span>
+                        {s.unopenedFallback && <span>未打开每 {s.unopenedDelayDays} 天唤醒</span>}
+                        <span className="tabular-nums">{formatDate(s.updatedAt, user.timezone)}</span>
                       </span>
                     </span>
                     {cell("收件人", String(st?.recipients ?? 0), st?.reached ? `${st.reached} 已触达` : undefined)}
                     {cell("已发出", String(st?.sent ?? 0), st?.bounced ? `${st.bounced} 退信` : undefined)}
                     {cell("打开率", pct(st?.opened ?? 0, st?.sent ?? 0))}
                     <span className="hidden md:contents">{cell("点击率", pct(st?.clicked ?? 0, st?.sent ?? 0))}</span>
-                    {cell("回复激活", pct(st?.replied ?? 0, st?.reached || st?.recipients || 0), st?.replied ? `${st.replied} 位激活` : undefined)}
+                    {cell("回复率", pct(st?.replied ?? 0, st?.reached || st?.recipients || 0), st?.replied ? `${st.replied} 位回复` : undefined)}
+                    <ChevronRight
+                      aria-hidden
+                      className="hidden size-4 text-muted-foreground/45 transition-all group-hover:translate-x-0.5 group-hover:text-foreground md:block"
+                    />
                   </Link>
                 </li>
               );

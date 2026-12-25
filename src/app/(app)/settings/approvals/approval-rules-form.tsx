@@ -2,8 +2,8 @@
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { useActionForm } from "@/hooks/use-action-form";
 import { saveApprovalRulesAction } from "../business-actions";
 
@@ -24,7 +24,10 @@ export function ApprovalRulesForm({
       <FieldGroup>
         <FormMessage state={state} />
         <Field>
-          <FieldLabel htmlFor="ar-discount">报价单 / 订单折扣超过</FieldLabel>
+          <FieldLabel htmlFor="ar-discount" className="flex items-center gap-1.5">
+            报价单 / 订单折扣超过
+            <FieldHelp text="折扣 = 折扣金额 ÷ 产品小计。超限后报价单需审批通过才能发送，新订单先存草稿并在通过后自动确认；填 0 表示不限制。" />
+          </FieldLabel>
           <div className="flex items-center gap-2">
             <Input
               id="ar-discount"
@@ -37,13 +40,13 @@ export function ApprovalRulesForm({
             />
             <span className="text-sm text-muted-foreground">% 要审批</span>
           </div>
-          <FieldDescription>
-            折扣 = 单据上的「折扣」金额 ÷ 产品小计。超过后报价单要审批通过才能发给客户；新订单先存为草稿，通过后自动确认。0 表示不需要审批。
-          </FieldDescription>
           <FieldErrors state={state} name="approvalDiscountPct" />
         </Field>
         <Field>
-          <FieldLabel>以下操作也要审批</FieldLabel>
+          <FieldLabel className="flex items-center gap-1.5">
+            以下操作也要审批
+            <FieldHelp text="拥有审批权限的成员（默认管理员与销售经理）本人操作免审批，可在「角色权限」中调整。" />
+          </FieldLabel>
           <div className="divide-y divide-background rounded-2xl bg-muted/60">
             {SWITCHES.map((s) => (
               <label key={s.name} className="flex cursor-pointer items-start gap-3 px-3 py-2.5 text-sm">
@@ -55,13 +58,10 @@ export function ApprovalRulesForm({
               </label>
             ))}
           </div>
-          <FieldDescription>
-            有「审批」权限的人（默认是管理员和销售经理）自己操作时不用审批，并且负责处理别人的申请。可在「角色权限」里调整。
-          </FieldDescription>
         </Field>
         <div>
           <Button type="submit" disabled={pending}>
-            {pending ? "保存中…" : "保存"}
+            {pending ? "保存中…" : "保存审批规则"}
           </Button>
         </div>
       </FieldGroup>

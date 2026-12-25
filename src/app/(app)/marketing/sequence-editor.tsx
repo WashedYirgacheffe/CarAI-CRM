@@ -384,8 +384,9 @@ export function SequenceEditor({
             <div className="mt-3 text-sm">
               <p className="font-medium break-words">{pSubject || "（无主题）"}</p>
               {trList?.[0] && <p className={cn("mt-0.5 text-[13px] break-words text-brand-ink/80", trStale && "opacity-50")}>{trList[0]}</p>}
-              <p className="mt-1 text-xs text-muted-foreground">
-                发给 {sample.name} · {sample.company}
+              <p className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                <span>发给 {sample.name}</span>
+                <span>{sample.company}</span>
               </p>
               <div className="mt-3 flex max-h-[28rem] flex-col gap-3 overflow-y-auto border-t border-border/70 pt-3 leading-relaxed break-words whitespace-pre-wrap">
                 {pParas.length ? (
@@ -395,7 +396,7 @@ export function SequenceEditor({
                       {trList?.[k + 1] && (
                         <p
                           className={cn(
-                            "mt-1 border-l-2 border-brand/50 pl-2 text-[13px] text-foreground/70 transition-opacity",
+                            "mt-1 rounded-lg bg-muted/50 px-2.5 py-1.5 text-[13px] text-foreground/75 transition-opacity",
                             trStale && "opacity-50",
                           )}
                         >
@@ -414,7 +415,7 @@ export function SequenceEditor({
         </section>
         <div className="flex gap-2">
           <Button type="submit" disabled={pending} className="flex-1">
-            {pending ? "保存中…" : sequence.id ? "保存" : "创建并添加收件人"}
+            {pending ? "保存中…" : sequence.id ? "保存序列" : "创建并添加收件人"}
           </Button>
           <Button type="button" variant="outline" asChild>
             <Link href={sequence.id ? `/marketing/${sequence.id}` : "/marketing"}>取消</Link>

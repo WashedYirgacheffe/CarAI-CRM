@@ -14,11 +14,11 @@ import {
   Mail,
   MessageCircle,
   MessagesSquare,
+  Bot,
   Package,
   Search,
   Send,
   ShieldCheck,
-  Sparkles,
   Stamp,
 } from "lucide-react";
 import { Brand, BrandMark } from "@/components/brand";
@@ -384,7 +384,7 @@ function WechatMock() {
               自动搜索定位 <code className="rounded bg-[#f3f3f0] px-1.5 py-0.5 text-[#151514]">alex_auto_dxb</code>
             </span>
             <span className="inline-flex items-center gap-1 font-medium text-[#0063d1]">
-              <Sparkles className="size-3" />
+              <Bot className="size-3" />
               AI 帮我写回复
             </span>
           </div>

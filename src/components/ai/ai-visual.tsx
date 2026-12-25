@@ -157,8 +157,8 @@ function Trend({ items, unit }: { items: VisualItem[]; unit?: string }) {
             vectorEffect="non-scaling-stroke"
           />
         ))}
-        <path d={area} fill={`url(#${gid})`} />
-        <path d={line} fill="none" stroke="var(--brand)" strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        {items.length > 1 && <path d={area} fill={`url(#${gid})`} />}
+        {items.length > 1 && <path d={line} fill="none" stroke="var(--brand)" strokeWidth={2} strokeLinejoin="miter" vectorEffect="non-scaling-stroke" />}
         <line
           x1={x(h)}
           x2={x(h)}
@@ -169,10 +169,22 @@ function Trend({ items, unit }: { items: VisualItem[]; unit?: string }) {
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      {/* 圆点单独画在 SVG 外，避免被 preserveAspectRatio 拉成椭圆 */}
+      {/* 方形标记单独画在 SVG 外，避免被 preserveAspectRatio 拉伸，并确保孤立点可见 */}
       <div className="relative -mt-32 h-32 pointer-events-none">
+        {vals.map((v, i) => {
+          const prevZero = i === 0 || vals[i - 1] === 0;
+          const nextZero = i === vals.length - 1 || vals[i + 1] === 0;
+          if (i === h || (vals.length > 1 && !(v > 0 && prevZero && nextZero))) return null;
+          return (
+            <span
+              key={i}
+              className="absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-[2px] bg-brand ring-2 ring-card"
+              style={{ left: `${(x(i) / W) * 100}%`, top: `${(y(v) / H) * 100}%` }}
+            />
+          );
+        })}
         <span
-          className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand ring-2 ring-card"
+          className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px] bg-brand ring-2 ring-card"
           style={{ left: `${(x(h) / W) * 100}%`, top: `${(y(vals[h]) / H) * 100}%` }}
         />
       </div>
@@ -237,7 +249,7 @@ function Donut({ items, unit }: { items: VisualItem[]; unit?: string }) {
             onPointerEnter={() => setHover(i)}
             onPointerLeave={() => setHover(null)}
           >
-            <span className="size-2.5 shrink-0 rounded-full" style={{ background: SLICE[i] }} />
+            <span className="size-2.5 shrink-0 rounded-[3px]" style={{ background: SLICE[i] }} />
             <span className="min-w-0 flex-1 truncate text-foreground/80">{s.label}</span>
             <span className="tabular-nums">{fmt(s.value ?? 0, unit)}</span>
             <span className="w-10 text-right text-muted-foreground tabular-nums">{Math.round((Math.max(0, s.value ?? 0) / total) * 100)}%</span>
@@ -401,19 +413,21 @@ export function RichText({ text }: { text: string }) {
       );
     } else if (/^>\s?/.test(l)) {
       blocks.push(
-        <blockquote key={blocks.length} className="border-l-2 border-brand/60 pl-2.5 text-foreground/75">
+        <blockquote key={blocks.length} className="rounded-lg bg-muted/50 px-3 py-1.5 text-foreground/75">
           {inline(l.replace(/^>\s?/, ""), String(blocks.length))}
         </blockquote>,
       );
     } else if (/^\s*\|/.test(l)) {
-      // 模型偶尔还是写表格：按竖线拆成一行文字
+      // 模型偶尔还是写表格：按竖线拆成间距排列的文本
+      const cells = l
+        .split("|")
+        .map((c) => c.trim())
+        .filter(Boolean);
       blocks.push(
-        <p key={blocks.length} className="text-foreground/90">
-          {l
-            .split("|")
-            .map((c) => c.trim())
-            .filter(Boolean)
-            .join(" · ")}
+        <p key={blocks.length} className="flex flex-wrap gap-x-3 gap-y-0.5 text-foreground/90">
+          {cells.map((c, ci) => (
+            <span key={ci}>{c}</span>
+          ))}
         </p>,
       );
     } else {

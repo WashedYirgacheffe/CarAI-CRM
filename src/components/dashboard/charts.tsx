@@ -78,7 +78,7 @@ export function Donut({ data, unit = "", empty = "暂无数据" }: { data: Slice
             onMouseLeave={() => setHover(null)}
             className={cn("flex items-center gap-2 rounded-md px-1.5 py-0.5 text-sm transition-colors", hover === i && "bg-muted")}
           >
-            <span className="size-2.5 shrink-0 rounded-full" style={{ background: s.color }} />
+            <span className="size-2.5 shrink-0 rounded-[3px]" style={{ background: s.color }} />
             <span className="min-w-0 flex-1 truncate">{s.label}</span>
             <span className="font-medium tabular-nums">{s.value}</span>
             <span className="w-9 text-right text-xs text-muted-foreground tabular-nums">{Math.round((s.value / total) * 100)}%</span>

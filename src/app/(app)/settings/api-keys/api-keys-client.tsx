@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Bot, Check, Copy, Plus, ShieldCheck, Trash2, TriangleAlert } from "@/components/icons";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Bot, Check, Copy, ShieldCheck, Trash2, TriangleAlert } from "@/components/icons";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,8 +48,8 @@ function CopyBox({ code, label, highlight }: { code: string; label?: string; hig
     <div
       className={
         highlight
-          ? "group relative rounded-xl border border-brand/35 bg-brand/5 p-3.5 pr-12 font-sans text-xs leading-relaxed text-foreground"
-          : "group relative rounded-xl border border-border/80 bg-muted/40 p-3 pr-11 font-mono text-xs leading-relaxed text-foreground"
+          ? "group relative rounded-xl bg-brand-soft/45 p-3.5 pr-12 font-sans text-xs leading-relaxed text-foreground"
+          : "group relative rounded-xl bg-muted/50 p-3 pr-11 font-mono text-xs leading-relaxed text-foreground"
       }
     >
       <pre className="overflow-x-auto whitespace-pre-wrap break-all font-inherit">{code}</pre>
@@ -85,6 +86,17 @@ export function ApiKeysClient({
   assignableMembers: CliPromptMemberOption[];
   tokens: ApiTokenRow[];
 }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawGuide = searchParams.get("guide");
+  const guideTab = rawGuide === "direct" || rawGuide === "npm" || rawGuide === "agent" ? rawGuide : "prompt";
+  const setGuideTab = (nextGuide: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    if (nextGuide === "prompt") next.delete("guide");
+    else next.set("guide", nextGuide);
+    const qs = next.toString();
+    router.replace(qs ? `/settings/api-keys?${qs}` : "/settings/api-keys", { scroll: false });
+  };
   const [createOpen, setCreateOpen] = useState(false);
   const [freshToken, setFreshToken] = useState<CreatedApiTokenPayload | null>(null);
   const [toggling, setToggling] = useState(false);
@@ -129,8 +141,8 @@ export function ApiKeysClient({
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 text-sm font-medium">
               <ShieldCheck className="size-4 text-brand" />
-              企业 CLI / 外部 Agent 接入总开关
-              <Badge variant={cliEnabled ? "default" : "secondary"}>{cliEnabled ? "已开启" : "已关闭"}</Badge>
+              企业 CLI / 外部 Agent 接入
+              {!cliEnabled && <Badge variant="secondary">已关闭</Badge>}
             </div>
             <p className="text-xs text-muted-foreground">
               所有 CLI 操作均继承成员原有角色权限与数据范围，写入操作日志，且外发消息与删除操作强制二次确认。
@@ -154,19 +166,19 @@ export function ApiKeysClient({
 
       {/* 新创建的一句话提示词与明文令牌展示（仅此一次） */}
       {freshToken && freshPrompt && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 space-y-3">
-          <div className="flex items-start gap-2 text-sm font-medium text-amber-900">
+        <div className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-900 dark:bg-amber-950/40">
+          <div className="flex items-start gap-2 text-sm font-medium text-amber-900 dark:text-amber-200">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" />
             <div>
               <p>
-                已为「{freshToken.memberName}（{freshToken.roleName} · {formatDataScopeLabel(freshToken.dataScope)}）」生成令牌「{freshToken.tokenName}」！刷新或关闭页面后无法再次查看完整明文。
+                已为「{freshToken.memberName}（{freshToken.roleName}，{formatDataScopeLabel(freshToken.dataScope)}）」生成令牌「{freshToken.tokenName}」，刷新页面后无法再次查看完整明文。
               </p>
             </div>
           </div>
           <div className="space-y-2">
-            <p className="text-xs font-medium text-amber-950">推荐：直接复制下面这段话发给 AI，即可自动安装、登录并连好 carcrm</p>
+            <p className="text-xs font-medium text-amber-950 dark:text-amber-100">直接复制下面这段话发给 AI，即可自动安装并登录 carcrm</p>
             <CopyBox code={freshPrompt} label="AI 一键接入提示词" highlight />
-            <p className="text-xs font-medium text-amber-900/80">手动终端登录命令（可选）</p>
+            <p className="text-xs font-medium text-amber-900/80 dark:text-amber-200/80">手动终端登录命令（可选）</p>
             <CopyBox code={loginCmd} label="登录命令" />
           </div>
           <div className="flex justify-end">
@@ -193,25 +205,17 @@ export function ApiKeysClient({
           </Button>
         </div>
 
-        <Tabs defaultValue="prompt" className="w-full">
+        <Tabs value={guideTab} onValueChange={setGuideTab} className="w-full">
           <TabsList>
-            <TabsTrigger value="prompt">一句话发给 AI（最推荐）</TabsTrigger>
-            <TabsTrigger value="direct">手动一键安装（免翻墙）</TabsTrigger>
+            <TabsTrigger value="prompt">一句话发给 AI</TabsTrigger>
+            <TabsTrigger value="direct">脚本一键安装</TabsTrigger>
             <TabsTrigger value="npm">NPM 安装</TabsTrigger>
             <TabsTrigger value="agent">SKILL.md 与安全规则</TabsTrigger>
           </TabsList>
 
           <TabsContent value="prompt" className="mt-3 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/25 bg-brand/5 px-3.5 py-2.5 text-xs">
-              <span className="text-foreground">
-                <strong>零命令行操作：</strong>点「生成 AI 一键接入提示词」选好成员/角色 → 自动复制含专属令牌的提示词 → 粘贴发给 AI，AI 自己装好 CLI 并完成登录。
-              </span>
-              <Button size="xs" disabled={!cliEnabled} onClick={() => setCreateOpen(true)}>
-                <Plus className="size-3.5" /> 立即生成并复制
-              </Button>
-            </div>
             <div className="space-y-1.5">
-              <p className="text-xs font-medium text-muted-foreground">提示词效果预览（生成时会自动填入真实访问令牌与所选成员角色）：</p>
+              <p className="text-xs font-medium text-muted-foreground">提示词预览（点击右上角生成后会自动填入专属令牌与所选成员角色）：</p>
               <CopyBox code={samplePrompt} label="示例提示词" />
             </div>
           </TabsContent>
@@ -252,10 +256,12 @@ export function ApiKeysClient({
               </p>
               <CopyBox code={skillInstallCmd} label="SKILL.md 安装命令" />
             </div>
-            <div className="rounded-xl border border-border/70 bg-muted/25 p-3 text-xs text-muted-foreground space-y-1">
+            <div className="space-y-1.5 rounded-xl bg-muted/40 p-3 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">安全机制说明（高风险操作强制二次确认）</p>
-              <p>· 对外发送邮件、WhatsApp、社媒回复、启动群发，以及删除客户/订单/线索/产品等操作，服务端强制校验 5 分钟有效期的二次确认签名令牌。</p>
-              <p>· 人工在终端操作时会交互式展示预览并要求输入 yes；外部 Agent 调用时会收到预览详情与 confirmToken，需向你汇报确认后再带 --confirm-token 执行。</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li>对外发送邮件、WhatsApp、社媒回复、启动群发，以及删除客户、订单、线索、产品等操作，服务端强制校验 5 分钟有效期的二次确认签名令牌。</li>
+                <li>人工在终端操作时会展示预览并要求确认；外部 Agent 调用时会收到预览详情与 confirmToken，需向你汇报确认后再带 --confirm-token 执行。</li>
+              </ul>
             </div>
           </TabsContent>
         </Tabs>
@@ -264,9 +270,9 @@ export function ApiKeysClient({
       {/* 令牌管理表格 */}
       <div className="surface overflow-hidden">
         <div className="flex items-center justify-between border-b border-border/70 px-5 py-3">
-          <h2 className="text-[15px] font-medium">
+          <h2 className="flex items-baseline gap-2 text-[15px] font-medium">
             访问令牌
-            <span className="ml-1.5 text-xs font-normal text-muted-foreground">· 共 {tokens.length} 个</span>
+            <span className="text-xs font-normal text-muted-foreground tabular-nums">共 {tokens.length} 个</span>
           </h2>
         </div>
         <Table>
@@ -300,20 +306,18 @@ export function ApiKeysClient({
                   </TableCell>
                   {canManageAll && (
                     <TableCell className="text-sm">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span>{t.ownerName}</span>
-                        <Badge variant="outline" className="text-[11px]">
-                          {t.ownerRoleName}
-                        </Badge>
-                        {t.ownerId === currentUserId && <span className="text-xs text-muted-foreground">(我)</span>}
+                        <span className="text-xs text-muted-foreground">{t.ownerRoleName}</span>
+                        {t.ownerId === currentUserId && <span className="text-xs text-muted-foreground">（我）</span>}
                       </div>
                     </TableCell>
                   )}
                   <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      <Badge variant="outline">{t.readonly ? "仅只读" : "读写"}</Badge>
-                      {t.allowOutward && <Badge variant="secondary">允许外发(二次确认)</Badge>}
-                      {t.allowDelete && <Badge variant="secondary">允许删除(二次确认)</Badge>}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {t.readonly ? <Badge variant="outline">仅只读</Badge> : <span className="text-muted-foreground">读写</span>}
+                      {t.allowOutward && <Badge variant="secondary">允许外发</Badge>}
+                      {t.allowDelete && <Badge variant="secondary">允许删除</Badge>}
                     </div>
                   </TableCell>
                   <TableCell>
@@ -322,9 +326,7 @@ export function ApiKeysClient({
                     ) : expired ? (
                       <Badge variant="outline">已过期</Badge>
                     ) : (
-                      <Badge variant="outline" className="border-emerald-600/30 text-emerald-700">
-                        生效中
-                      </Badge>
+                      <span className="text-xs text-muted-foreground">生效中</span>
                     )}
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground tabular-nums">

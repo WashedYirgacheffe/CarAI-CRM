@@ -996,7 +996,7 @@ export function AiDock({ storageKey, voiceAvailability = "off" }: { storageKey: 
           <X className="size-3.5" />
         </button>
       </div>
-      <blockquote className="mt-2 line-clamp-3 border-l-2 border-brand/60 pl-2.5 text-[13px] whitespace-pre-wrap text-foreground/75">
+      <blockquote className="mt-2 line-clamp-3 rounded-lg bg-muted/50 px-3 py-1.5 text-[13px] whitespace-pre-wrap text-foreground/75">
         {compose.text}
       </blockquote>
       <div className="mt-2.5 flex flex-wrap gap-1.5">

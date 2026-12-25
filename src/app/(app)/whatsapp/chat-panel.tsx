@@ -12,11 +12,11 @@ import {
   Link2Off,
   LoaderCircle,
   MessageCircle,
+  Bot,
   Package,
   Phone,
   RefreshCw,
   Send,
-  Sparkles,
   Star,
   Truck,
 } from "@/components/icons";
@@ -233,7 +233,7 @@ function FollowTab({ data, tz, canAi }: { data: PanelData; tz: string; canAi: bo
           <p className="flex-1 text-sm font-medium">写跟进记录</p>
           {canAi && (
             <Button size="xs" variant={ai ? "ghost" : "default"} onClick={generate} disabled={loading} className="h-7 text-xs">
-              {loading ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+              {loading ? <LoaderCircle /> : <Bot />}
               {loading ? "AI 整理中…" : ai ? "重新整理" : "AI 整理聊天"}
             </Button>
           )}
