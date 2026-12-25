@@ -274,11 +274,9 @@ export function LeadTable({
     <>
       <div className="space-y-2.5 border-b border-border/70 px-3 py-3 md:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="mr-1 flex min-h-8 items-baseline gap-1.5 text-[15px] font-medium">
+          <h2 className="mr-1 flex min-h-8 items-baseline gap-2 text-[15px] font-medium">
             {title}
-            <span className="text-[13px] font-normal text-muted-foreground">
-              · <span className="tabular-nums">{total}</span> 条线索
-            </span>
+            <span className="text-[13px] font-normal text-muted-foreground tabular-nums">{total} 条线索</span>
           </h2>
 
           {/* 完整批量操作条 */}

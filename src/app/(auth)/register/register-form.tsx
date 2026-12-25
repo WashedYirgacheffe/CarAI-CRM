@@ -3,7 +3,7 @@
 import { useActionForm } from "@/hooks/use-action-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { registerAction } from "../actions";
 
@@ -26,14 +26,12 @@ export function RegisterForm() {
         </Field>
         <Field>
           <FieldLabel htmlFor="email">工作邮箱</FieldLabel>
-          <Input id="email" name="email" type="email" autoComplete="email" required />
-          <FieldDescription>用于登录，建议使用企业域名邮箱。</FieldDescription>
+          <Input id="email" name="email" type="email" autoComplete="email" placeholder="name@company.com" required />
           <FieldErrors state={state} name="email" />
         </Field>
         <Field>
           <FieldLabel htmlFor="password">登录密码</FieldLabel>
-          <Input id="password" name="password" type="password" autoComplete="new-password" minLength={8} required />
-          <FieldDescription>至少 8 位。</FieldDescription>
+          <Input id="password" name="password" type="password" autoComplete="new-password" placeholder="至少 8 位字符" minLength={8} required />
           <FieldErrors state={state} name="password" />
         </Field>
         <Button type="submit" size="lg" disabled={pending}>

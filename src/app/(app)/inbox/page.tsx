@@ -265,8 +265,8 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
                 href={href({ f: x.key })}
                 aria-current={f === x.key ? "page" : undefined}
                 className={cn(
-                  "inline-flex h-6 items-center rounded-full px-2.5 text-xs transition-colors",
-                  f === x.key ? "bg-foreground/10 font-medium text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  "inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium transition-colors",
+                  f === x.key ? "bg-foreground/10 text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
                 )}
               >
                 {x.label}

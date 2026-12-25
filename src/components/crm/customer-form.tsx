@@ -3,15 +3,15 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Sparkles, TriangleAlert } from "@/components/icons";
+import { ClipboardPaste, TriangleAlert } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
 import { NativeSelect } from "@/components/native-select";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { useActionForm } from "@/hooks/use-action-form";
 import {
@@ -156,7 +156,7 @@ export function CustomerForm({
           <DialogTitle>{isNew ? "新建客户" : "编辑客户资料"}</DialogTitle>
           {isNew && (
             <Button type="button" size="xs" variant="ghost" className="text-primary" onClick={() => setShowPaste((v) => !v)}>
-              <Sparkles className="size-3.5" />
+              <ClipboardPaste className="size-3.5" />
               {showPaste ? "收起识别" : "粘贴微信备注拆分"}
             </Button>
           )}
@@ -494,7 +494,10 @@ function PrimaryContactFields({
           />
         </Field>
         <Field>
-          <FieldLabel htmlFor="c-cemail">邮箱</FieldLabel>
+          <FieldLabel htmlFor="c-cemail" className="flex items-center gap-1.5">
+            邮箱
+            <FieldHelp text="使用企业域名邮箱时会自动参与查重。" />
+          </FieldLabel>
           <Input
             id="c-cemail"
             name="contactEmail"
@@ -518,7 +521,6 @@ function PrimaryContactFields({
             onChange={(e) => setContactWhatsapp(e.target.value)}
             placeholder="带国家区号，如 +1 555 123 4567"
           />
-          <FieldDescription>邮箱用企业域名时，会一起参与查重。</FieldDescription>
         </Field>
       </div>
     </>

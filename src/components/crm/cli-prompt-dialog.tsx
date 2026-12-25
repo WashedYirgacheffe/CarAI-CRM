@@ -7,7 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { FieldHelp } from "@/components/form-bits";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/native-select";
 import { buildCarcrmAgentPrompt, formatDataScopeLabel, formatTokenPolicyLabel } from "@/lib/carcrm-skill";
@@ -386,9 +387,9 @@ function CliPromptDialogBody({
             </label>
             <label className="flex cursor-pointer items-center gap-2 text-sm">
               <Checkbox checked={allowDelete} onCheckedChange={(v) => setAllowDelete(v === true)} />
-              允许删除操作（客户 / 订单 / 线索 / 产品等，强制二次确认）
+              <span>允许删除操作（强制二次确认）</span>
+              <FieldHelp text="AI 的操作范围始终不会超出该成员已分配的角色权限与数据范围。" />
             </label>
-            <FieldDescription>AI 的操作范围永远不会超出该成员已分配的角色权限与数据范围。</FieldDescription>
           </div>
         )}
       </FieldGroup>

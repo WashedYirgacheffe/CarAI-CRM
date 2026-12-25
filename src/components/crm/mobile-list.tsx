@@ -171,19 +171,14 @@ export function MobileCard({
   );
 }
 
-/** 手机上一行小字的元信息：「23 天前联系 · 下次 11/19 · 苏颖」 */
+/** 手机上一行小字的元信息（用间距分组，不拼接分隔符） */
 export function MobileLine({ items }: { items: (React.ReactNode | false | null | undefined | "")[] }) {
   const list = items.filter((x) => x !== false && x !== null && x !== undefined && x !== "");
   if (!list.length) return null;
   return (
-    <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground tabular-nums">
+    <p className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[13px] text-muted-foreground tabular-nums">
       {list.map((x, i) => (
-        <span key={i} className="inline-flex min-w-0 items-center gap-1.5">
-          {i > 0 && (
-            <span aria-hidden className="text-foreground/25">
-              ·
-            </span>
-          )}
+        <span key={i} className="inline-flex min-w-0 items-center">
           {x}
         </span>
       ))}

@@ -7,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/crm/mobile-list";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { NativeSelect } from "@/components/native-select";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { EntityAvatar } from "@/components/crm/entity-avatar";
 import { CliPromptDialog, type CliPromptMemberOption } from "@/components/crm/cli-prompt-dialog";
@@ -67,14 +67,7 @@ export function MemberTable({
     isOwner: m.isOwner,
   });
 
-  const status = (m: MemberRow) =>
-    m.active ? (
-      <Badge variant="outline" className="border-emerald-600/30 text-emerald-700">
-        在用
-      </Badge>
-    ) : (
-      <Badge variant="outline">已停用</Badge>
-    );
+  const status = (m: MemberRow) => (m.active ? <span className="text-xs text-muted-foreground">在用</span> : <Badge variant="outline">已停用</Badge>);
   const menu = (m: MemberRow) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -173,13 +166,7 @@ export function MemberTable({
                   <TableCell>{m.departmentName ?? "—"}</TableCell>
                   <TableCell>{m.roleName}</TableCell>
                   <TableCell>
-                    {m.active ? (
-                      <Badge variant="outline" className="border-emerald-600/30 text-emerald-700">
-                        在用
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline">已停用</Badge>
-                    )}
+                    {m.active ? <span className="text-xs text-muted-foreground">在用</span> : <Badge variant="outline">已停用</Badge>}
                   </TableCell>
                   <TableCell className="tabular-nums">{m.lastLoginAt ? fmt.format(new Date(m.lastLoginAt)) : "从未登录"}</TableCell>
                   <TableCell className="pr-3">
@@ -321,11 +308,19 @@ function MemberForm({
           </Field>
         </div>
         <Field>
-          <FieldLabel htmlFor="m-password">{isNew ? "初始密码" : "重置密码"}</FieldLabel>
-          <Input id="m-password" name="password" type="text" autoComplete="off" required={isNew} minLength={8} />
-          <FieldDescription>
-            {isNew ? "至少 8 位，把密码告诉成员，登录后可自行修改。" : "留空表示不修改；重置后该成员会被强制下线。"}
-          </FieldDescription>
+          <FieldLabel htmlFor="m-password" className="flex items-center gap-1.5">
+            {isNew ? "初始密码" : "重置密码"}
+            <FieldHelp text={isNew ? "至少 8 位，成员首次登录后可自行修改密码。" : "留空表示不修改；重置后该成员会被强制下线。"} />
+          </FieldLabel>
+          <Input
+            id="m-password"
+            name="password"
+            type="text"
+            autoComplete="off"
+            placeholder={isNew ? "至少 8 位" : "留空则不修改"}
+            required={isNew}
+            minLength={8}
+          />
           <FieldErrors state={state} name="password" />
         </Field>
       </FieldGroup>
@@ -340,7 +335,7 @@ function MemberForm({
           </Button>
         )}
         <Button type="submit" disabled={pending}>
-          {pending ? "保存中…" : "保存"}
+          {pending ? "保存中…" : isNew ? "添加成员" : "保存成员"}
         </Button>
       </DialogFooter>
     </form>

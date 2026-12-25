@@ -5,7 +5,8 @@ import { RefreshCw, SlidersHorizontal, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { FieldHelp } from "@/components/form-bits";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect } from "@/components/native-select";
@@ -179,8 +180,8 @@ function LeadRulesForm({
                     disabled={!canEdit}
                     onClick={() => toggleItem(allowedMailboxIds, setAllowedMailboxIds, mb.id)}
                     className={cn(
-                      "rounded-lg border px-2.5 py-1 text-xs transition-colors",
-                      on ? "border-brand bg-brand-soft text-brand-ink font-medium" : "border-border bg-card text-foreground/80 hover:bg-muted",
+                      "rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                      on ? "border-brand bg-brand-soft text-brand-ink" : "border-border bg-card text-foreground/80 hover:bg-muted",
                     )}
                   >
                     {mb.email}
@@ -195,7 +196,10 @@ function LeadRulesForm({
         {/* 3. AI 意图过滤 */}
         {mailEnabled && (
           <Field>
-            <FieldLabel>限定 AI 邮件意图（不选 = 收到即入池；勾选后仅指定意图才入池）</FieldLabel>
+            <FieldLabel className="flex items-center gap-1.5">
+              限定 AI 邮件意图
+              <FieldHelp text="不选表示收到即入池；勾选后仅指定意图（如询盘、询价议价、样品）才入池，推广与通知邮件会被自动拦截。" />
+            </FieldLabel>
             <div className="flex flex-wrap gap-1.5">
               {LEAD_INTENT_OPTIONS.map((opt) => {
                 const on = mailIntents.includes(opt.value);
@@ -206,8 +210,8 @@ function LeadRulesForm({
                     disabled={!canEdit}
                     onClick={() => toggleItem(mailIntents, setMailIntents, opt.value)}
                     className={cn(
-                      "rounded-full border px-3 py-1 text-xs transition-colors",
-                      on ? "border-brand bg-brand-soft font-medium text-brand-ink" : "border-border bg-card text-foreground/75 hover:bg-muted",
+                      "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                      on ? "border-brand bg-brand-soft text-brand-ink" : "border-border bg-card text-foreground/75 hover:bg-muted",
                     )}
                   >
                     {opt.label}
@@ -215,9 +219,6 @@ function LeadRulesForm({
                 );
               })}
             </div>
-            <FieldDescription>
-              例如只勾选「询盘」「询价议价」「样品」，推广营销和通知邮件将被自动挡在线索池外。
-            </FieldDescription>
           </Field>
         )}
 

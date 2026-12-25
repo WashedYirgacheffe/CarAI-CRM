@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ClickableTableRow, RowChevronCell, RowChevronHead } from "@/components/crm/clickable-row";
 import { NativeSelect } from "@/components/native-select";
 import { runAction } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
@@ -150,11 +151,9 @@ export function CustomerTable({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-3 md:px-5">
-        <h2 className="mr-1 flex min-h-8 items-baseline gap-1.5 text-[15px] font-medium max-md:hidden">
+        <h2 className="mr-1 flex min-h-8 items-baseline gap-2 text-[15px] font-medium max-md:hidden">
           {title}
-          <span className="text-[13px] font-normal text-muted-foreground">
-            · <span className="tabular-nums">{total}</span> 个客户
-          </span>
+          <span className="text-[13px] font-normal text-muted-foreground tabular-nums">{total} 个客户</span>
         </h2>
         {ids.length > 0 && (
           <div className="flex items-center gap-1.5 rounded-full bg-accent py-0.5 pr-1 pl-3 text-[13px] text-accent-foreground">
@@ -209,11 +208,11 @@ export function CustomerTable({
                 </span>
               }
               sub={
-                <span className="flex items-center gap-2">
+                <span className="flex items-center gap-2.5">
                   <CountryLabel code={r.country} />
                   {r.contactName && (
                     <span className="truncate">
-                      · {r.contactName}
+                      {r.contactName}
                       {r.contactNickname && r.contactNickname !== r.contactName ? `（${r.contactNickname}）` : ""}
                       {r.contactCount > 1 && ` 等 ${r.contactCount} 人`}
                     </span>
@@ -285,12 +284,13 @@ export function CustomerTable({
                   <TableHead>原负责人</TableHead>
                 </>
               )}
+              <RowChevronHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.length === 0 && (
               <TableRow>
-                <TableCell colSpan={9} className="h-32 text-center text-muted-foreground">
+                <TableCell colSpan={10} className="h-32 text-center text-muted-foreground">
                   {mode === "mine" ? "没有符合条件的客户" : "公海里暂时没有客户"}
                 </TableCell>
               </TableRow>
@@ -310,7 +310,13 @@ export function CustomerTable({
                 nameTemplate,
               );
               return (
-                <TableRow key={r.id} data-state={selected.has(r.id) ? "selected" : undefined} className="group">
+                <ClickableTableRow
+                  key={r.id}
+                  href={`/customers/${r.id}`}
+                  hero={{ key: `cust:${r.id}`, name: r.name }}
+                  data-state={selected.has(r.id) ? "selected" : undefined}
+                  className="group"
+                >
                   <TableCell>
                     <Checkbox aria-label={`选择 ${r.name}`} checked={selected.has(r.id)} onCheckedChange={(v) => toggle(r.id, !!v)} />
                   </TableCell>
@@ -337,14 +343,6 @@ export function CustomerTable({
                             className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
                           />
                         </div>
-                        {!remarkView && (r.contactName || r.contactNickname) && (
-                          <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                            {r.contactName}
-                            {r.contactNickname && r.contactNickname !== r.contactName ? ` · 称呼 ${r.contactNickname}` : ""}
-                            {r.contactWechat ? ` · 微信 ${r.contactWechat}` : ""}
-                            {r.contactCount > 1 && ` 等 ${r.contactCount} 人`}
-                          </div>
-                        )}
                         <div className="mt-1 flex flex-wrap items-center gap-2">
                           <StarRating value={r.star} />
                           {r.groupName && <span className="text-xs text-muted-foreground">{r.groupName}</span>}
@@ -401,7 +399,8 @@ export function CustomerTable({
                       </TableCell>
                     </>
                   )}
-                </TableRow>
+                  <RowChevronCell />
+                </ClickableTableRow>
               );
             })}
           </TableBody>
@@ -417,6 +416,7 @@ export function CustomerTable({
             <MemberPickForm
               title={dialog === "transfer" ? `转移 ${ids.length} 个客户` : `分配 ${ids.length} 个公海客户`}
               description={dialog === "transfer" ? "转移后，新负责人接手跟进，动态里会留下转移记录。" : "分配后客户进入该成员的私海。"}
+              submitLabel={dialog === "transfer" ? "确认转移" : "确认分配"}
               members={members}
               busy={busy}
               onCancel={closeDialog}
@@ -432,6 +432,7 @@ export function CustomerTable({
 function MemberPickForm({
   title,
   description,
+  submitLabel,
   members,
   busy,
   onCancel,
@@ -439,6 +440,7 @@ function MemberPickForm({
 }: {
   title: string;
   description: string;
+  submitLabel: string;
   members: Member[];
   busy: boolean;
   onCancel: () => void;
@@ -473,7 +475,7 @@ function MemberPickForm({
           取消
         </Button>
         <Button type="submit" disabled={busy || !uid}>
-          {busy ? "处理中…" : "确定"}
+          {busy ? "处理中…" : submitLabel}
         </Button>
       </DialogFooter>
     </form>

@@ -402,7 +402,7 @@ function SubTabs({ groups, activeLeaf }: { groups: NonNullable<NavModule["menu"]
             aria-current={on ? "page" : undefined}
             data-slide-on={on || undefined}
             className={cn(
-              "flex h-8 shrink-0 items-center rounded-[10px] px-3.5 text-[13px] whitespace-nowrap ring-1 transition-colors",
+              "flex h-8 shrink-0 items-center rounded-[10px] px-3.5 text-[13px] font-medium whitespace-nowrap ring-1 transition-colors",
               on ? "ac-sel ring-transparent" : "bg-card text-foreground/75 ring-transparent shadow-card",
             )}
           >
@@ -422,8 +422,8 @@ function RailItem({ module: m, active, count = 0 }: { module: NavModule; active:
       aria-current={active ? "page" : undefined}
       style={tileOf(m.key)}
       className={cn(
-        "group/rail relative flex flex-col items-center gap-1 rounded-[12px] px-1 py-1.5 text-[11px] leading-none transition-colors",
-        active ? "font-semibold text-foreground" : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+        "group/rail relative flex flex-col items-center gap-1 rounded-[12px] px-1 py-1.5 text-[11px] leading-none font-medium transition-colors",
+        active ? "text-foreground" : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
       )}
     >
       <span
@@ -462,7 +462,7 @@ function MenuGroups({ groups, activeLeaf }: { groups: NonNullable<NavModule["men
                     aria-current={on ? "page" : undefined}
                     data-slide-on={on || undefined}
                     className={cn(
-                      "flex items-center justify-between rounded-[10px] px-3 py-2 text-sm transition-colors",
+                      "flex items-center justify-between rounded-[10px] px-3 py-2 text-sm font-medium transition-colors",
                       on ? "ac-sel" : "text-foreground/75 hover:bg-sidebar-accent hover:text-foreground",
                     )}
                   >
@@ -554,20 +554,15 @@ function Reminders({ modules, badges, reload }: { modules: NavModule[]; badges: 
       <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1rem))] p-0">
         <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2">
           <p className="text-base font-medium">通知与提醒</p>
-          <div className="flex items-center gap-2 text-xs">
-            {unreadNotifs > 0 && (
-              <button
-                type="button"
-                onClick={() => act(markAllNotificationsReadAction())}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                全部已读
-              </button>
-            )}
-            <Link href="/notifications" onClick={() => setOpen(false)} className="font-medium text-primary hover:underline">
-              通知历史
-            </Link>
-          </div>
+          {unreadNotifs > 0 && (
+            <button
+              type="button"
+              onClick={() => act(markAllNotificationsReadAction())}
+              className="text-xs text-muted-foreground hover:text-foreground"
+            >
+              全部已读
+            </button>
+          )}
         </div>
         {perm === "default" && (
           <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-xl bg-brand-soft/60 px-3 py-2 text-xs">
@@ -642,8 +637,10 @@ function Reminders({ modules, badges, reload }: { modules: NavModule[]; badges: 
                       <KindTag kind={t.kind} />
                       <span className="truncate text-sm">{t.title}</span>
                     </span>
-                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                      {[t.customerName, t.note].filter(Boolean).join(" · ") || "点击查看"}
+                    <span className="mt-0.5 flex items-center gap-2 truncate text-xs text-muted-foreground">
+                      {t.customerName && <span className="truncate">{t.customerName}</span>}
+                      {t.note && <span className="truncate">{t.note}</span>}
+                      {!t.customerName && !t.note && "点击查看"}
                     </span>
                   </Link>
                   <span className="flex shrink-0 gap-0.5">

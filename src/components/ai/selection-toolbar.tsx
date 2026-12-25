@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Copy, Eye, Languages, LoaderCircle, Mail, MessageCircle, PenLine, Replace, Sparkles, WandSparkles, X } from "@/components/icons";
+import { Copy, Eye, Languages, Layers, LoaderCircle, Mail, MessageCircle, PenLine, Replace, X } from "@/components/icons";
 import { toast } from "sonner";
 import { translateTextsAction } from "@/app/(app)/translate-actions";
 import { cn } from "@/lib/utils";
@@ -259,15 +259,15 @@ export function SelectionToolbar() {
           翻译
         </button>
         <button type="button" className={btn} onClick={() => compose("polish")}>
-          <WandSparkles className="size-3.5" />
+          <PenLine className="size-3.5" />
           润色
         </button>
         <button type="button" className={btn} onClick={() => compose("rewrite")}>
-          <PenLine className="size-3.5" />
+          <Replace className="size-3.5" />
           仿写
         </button>
         <button type="button" className={btn} onClick={() => compose("variants")}>
-          <Sparkles className="size-3.5" />
+          <Layers className="size-3.5" />
           裂变
         </button>
         <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden />

@@ -3,9 +3,9 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { NativeSelect } from "@/components/native-select";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { useActionForm } from "@/hooks/use-action-form";
 import { DEFAULT_CUSTOMER_NAME_TEMPLATE, formatCustomerRemark } from "@/lib/crm";
 import { updateCompanyAction } from "../actions";
@@ -40,13 +40,15 @@ export function CompanyForm({
           <FieldErrors state={state} name="name" />
         </Field>
         <Field>
-          <FieldLabel htmlFor="defaultCurrency">默认币种</FieldLabel>
+          <FieldLabel htmlFor="defaultCurrency" className="flex items-center gap-1.5">
+            默认币种
+            <FieldHelp text="新建报价单和订单时默认使用。" />
+          </FieldLabel>
           <NativeSelect id="defaultCurrency" name="defaultCurrency" defaultValue={defaults.defaultCurrency}>
             {CURRENCIES.map((c) => (
               <option key={c}>{c}</option>
             ))}
           </NativeSelect>
-          <FieldDescription>新建报价单、订单时默认使用。</FieldDescription>
         </Field>
         <Field>
           <FieldLabel htmlFor="timezone">企业时区</FieldLabel>
@@ -57,7 +59,10 @@ export function CompanyForm({
           </NativeSelect>
         </Field>
         <Field>
-          <FieldLabel htmlFor="customerNameTemplate">客户识别名 / 微信备注模板</FieldLabel>
+          <FieldLabel htmlFor="customerNameTemplate" className="flex items-center gap-1.5">
+            客户识别名 / 微信备注模板
+            <FieldHelp text="留空使用默认模板。可用变量：{grade}、{countryCn}、{countryCode}、{company}、{contactName}、{nickname}。" />
+          </FieldLabel>
           <Input
             id="customerNameTemplate"
             name="customerNameTemplate"
@@ -65,17 +70,13 @@ export function CompanyForm({
             onChange={(e) => setTpl(e.target.value)}
             placeholder={DEFAULT_CUSTOMER_NAME_TEMPLATE}
           />
-          <FieldDescription>
-            留空使用默认模板。可用变量：{"{grade}"}（等级）、{"{countryCn}"}（国家中文）、{"{countryCode}"}（国家码）、{"{company}"}（公司）、
-            {"{contactName}"}（联系人）、{"{nickname}"}（称呼）。
-          </FieldDescription>
-          <div className="mt-1.5 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+          <div className="mt-1.5 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
             预览：<span className="font-mono text-foreground">{preview}</span>
           </div>
         </Field>
         <div>
           <Button type="submit" disabled={pending}>
-            {pending ? "保存中…" : "保存"}
+            {pending ? "保存中…" : "保存企业设置"}
           </Button>
         </div>
       </FieldGroup>

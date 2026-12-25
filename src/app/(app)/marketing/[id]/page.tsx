@@ -181,8 +181,8 @@ export default async function SequencePage({ params, searchParams }: PageProps<"
               key={t.key}
               href={t.href}
               className={cn(
-                "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm",
-                t.active ? "bg-accent font-medium text-accent-foreground" : "text-foreground/80 hover:bg-muted",
+                "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
+                t.active ? "bg-accent text-accent-foreground" : "text-foreground/80 hover:bg-muted",
               )}
             >
               {t.label}

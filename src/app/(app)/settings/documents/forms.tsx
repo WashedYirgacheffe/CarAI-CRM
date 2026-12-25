@@ -3,9 +3,9 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { ImageUpload } from "@/components/crm/image-upload";
-import { FieldErrors, FormMessage } from "@/components/form-bits";
+import { FieldErrors, FieldHelp, FormMessage } from "@/components/form-bits";
 import { useActionForm } from "@/hooks/use-action-form";
 import { CURRENCIES, formatDateTime } from "@/lib/crm";
 import { saveDocSettingsAction, saveRatesAction } from "../business-actions";
@@ -45,9 +45,11 @@ export function DocSettingsForm({ defaults: d }: { defaults: DocDefaults }) {
         <h2 className="font-medium">单据抬头（英文）</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field className="sm:col-span-2">
-            <FieldLabel htmlFor="ds-name">公司英文名</FieldLabel>
+            <FieldLabel htmlFor="ds-name" className="flex items-center gap-1.5">
+              公司英文名
+              <FieldHelp text={`不填则默认使用企业名称「${d.name}」。`} />
+            </FieldLabel>
             <Input id="ds-name" name="docCompanyName" defaultValue={d.docCompanyName} placeholder={d.name} />
-            <FieldDescription>不填则使用企业名称「{d.name}」</FieldDescription>
           </Field>
           <Field className="sm:col-span-2">
             <FieldLabel htmlFor="ds-addr">地址</FieldLabel>
@@ -67,53 +69,67 @@ export function DocSettingsForm({ defaults: d }: { defaults: DocDefaults }) {
           </Field>
         </div>
         <Field>
-          <FieldLabel htmlFor="ds-bank">收款银行信息</FieldLabel>
+          <FieldLabel htmlFor="ds-bank" className="flex items-center gap-1.5">
+            收款银行信息
+            <FieldHelp text="原样打印在报价单和形式发票（PI）底部。" />
+          </FieldLabel>
           <Textarea id="ds-bank" name="docBankInfo" defaultValue={d.docBankInfo} rows={5} placeholder={BANK_PLACEHOLDER} />
-          <FieldDescription>原样打印在报价单和 PI 底部</FieldDescription>
         </Field>
         <h2 className="pt-2 font-medium">公司 Logo、电子公章与签字</h2>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field>
-            <FieldLabel>公司 Logo</FieldLabel>
+            <FieldLabel className="flex items-center gap-1.5">
+              公司 Logo
+              <FieldHelp text="可选，显示在单据抬头顶部。" />
+            </FieldLabel>
             <ImageUpload name="docLogoUrl" defaultValue={d.docLogoUrl} />
-            <FieldDescription>可选，显示在 PI 抬头</FieldDescription>
           </Field>
           <Field>
-            <FieldLabel>电子公章（透明底 PNG）</FieldLabel>
+            <FieldLabel className="flex items-center gap-1.5">
+              电子公章（透明底 PNG）
+              <FieldHelp text="叠加显示在 PI / CI / PL / 证明签章处。" />
+            </FieldLabel>
             <ImageUpload name="docStampUrl" defaultValue={d.docStampUrl} />
-            <FieldDescription>叠加显示在 PI / CI / PL / 证明签章处</FieldDescription>
           </Field>
           <Field>
-            <FieldLabel>默认手写签名（透明底 PNG）</FieldLabel>
+            <FieldLabel className="flex items-center gap-1.5">
+              默认手写签名（透明底 PNG）
+              <FieldHelp text="显示在电子公章旁。" />
+            </FieldLabel>
             <ImageUpload name="docSignatureUrl" defaultValue={d.docSignatureUrl} />
-            <FieldDescription>显示在电子公章旁</FieldDescription>
           </Field>
         </div>
         <Field>
-          <FieldLabel htmlFor="ds-sales-contact">业务员底部联系行（PI 右下角）</FieldLabel>
+          <FieldLabel htmlFor="ds-sales-contact" className="flex items-center gap-1.5">
+            业务员底部联系行
+            <FieldHelp text="显示在形式发票（PI）右下角的业务员邮箱、联系人与电话行。" />
+          </FieldLabel>
           <Input
             id="ds-sales-contact"
             name="docSalesContact"
             defaultValue={d.docSalesContact}
-            placeholder="Mail address:fofo5@fofomedical.com / contact person:Cindy / Tel:+86-13599527496(wechat/whatsapp)"
+            placeholder="Mail: sales@example.com / Contact: Alex / Tel: +86-13800000000 (WeChat/WhatsApp)"
           />
-          <FieldDescription>对应公司 PI 样本右下角的业务员邮箱 / 联系人 / 微信电话行</FieldDescription>
         </Field>
         <h2 className="pt-2 font-medium">报价默认值</h2>
         <Field>
-          <FieldLabel htmlFor="ds-days">默认有效期（天）</FieldLabel>
+          <FieldLabel htmlFor="ds-days" className="flex items-center gap-1.5">
+            默认有效期（天）
+            <FieldHelp text="新建报价单时自动填入有效期至；填 0 表示不自动填充。" />
+          </FieldLabel>
           <Input id="ds-days" name="quotationValidDays" type="number" min={0} max={365} defaultValue={d.quotationValidDays} className="w-32" />
-          <FieldDescription>新建报价单时自动填「有效期至」；0 表示不填</FieldDescription>
           <FieldErrors state={state} name="quotationValidDays" />
         </Field>
         <Field>
-          <FieldLabel htmlFor="ds-terms">默认条款</FieldLabel>
+          <FieldLabel htmlFor="ds-terms" className="flex items-center gap-1.5">
+            默认条款
+            <FieldHelp text="新建报价单和订单时自动带入，可在单据内单独修改。" />
+          </FieldLabel>
           <Textarea id="ds-terms" name="docQuotationTerms" defaultValue={d.docQuotationTerms} rows={5} placeholder={TERMS_PLACEHOLDER} />
-          <FieldDescription>新建报价单、订单时自动带入，可在单据里修改</FieldDescription>
         </Field>
         <div>
           <Button type="submit" disabled={pending}>
-            {pending ? "保存中…" : "保存"}
+            {pending ? "保存中…" : "保存单据抬头"}
           </Button>
         </div>
       </FieldGroup>
@@ -126,9 +142,9 @@ export function RatesForm({ rates, updatedAt, tz }: { rates: Record<string, numb
   return (
     <form onSubmit={submit} className="self-start surface p-6">
       <FieldGroup className="gap-4">
-        <div>
+        <div className="flex items-center gap-1.5">
           <h2 className="font-medium">汇率</h2>
-          <p className="mt-1 text-sm text-muted-foreground">1 单位外币折合多少人民币。单据保存时记下当时的汇率，之后改汇率不影响旧单据。</p>
+          <FieldHelp text="1 单位外币折合人民币。单据保存时记下当时汇率，之后调整不影响历史单据。" />
         </div>
         <FormMessage state={state} />
         {CURRENCIES.filter((c) => c !== "CNY").map((c) => (
@@ -147,7 +163,7 @@ export function RatesForm({ rates, updatedAt, tz }: { rates: Record<string, numb
         ))}
         {updatedAt && <p className="text-xs text-muted-foreground">最近更新：{formatDateTime(updatedAt, tz)}</p>}
         <div>
-          <Button type="submit" disabled={pending}>
+          <Button type="submit" variant="outline" disabled={pending}>
             {pending ? "保存中…" : "保存汇率"}
           </Button>
         </div>

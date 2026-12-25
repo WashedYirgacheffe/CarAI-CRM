@@ -126,8 +126,8 @@ function AddRecipientsDialog({ sequenceId, open, onOpenChange }: { sequenceId: s
               type="button"
               onClick={() => switchTo(s.key)}
               className={cn(
-                "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-sm transition-colors",
-                source === s.key ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground",
+                "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-sm font-medium transition-colors",
+                source === s.key ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
               )}
             >
               <s.icon className="size-4" /> {s.label}

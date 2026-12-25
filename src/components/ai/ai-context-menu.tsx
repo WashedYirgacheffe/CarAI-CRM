@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { CircleCheckIcon, Copy, ExternalLink, Eye, Languages, Link2, ListChecks, Sparkles } from "@/components/icons";
+import { Bot, CircleCheckIcon, Copy, ExternalLink, Eye, Languages, Link2, ListChecks } from "@/components/icons";
 import { ActionSheet } from "@/components/crm/swipe-row";
 import { imageFromElement, videoAttachment, type AiAttachment } from "./ai-media";
 import { cn } from "@/lib/utils";
@@ -299,7 +299,7 @@ export function AiContextMenu() {
         title={labelOf(t.block)}
         items={[
           { label: `给 AI 看看${media ? media : ""}`, icon: Eye, onSelect: () => look() },
-          { label: p.summary.label, icon: Sparkles, onSelect: () => look(p.summary.message) },
+          { label: p.summary.label, icon: Bot, onSelect: () => look(p.summary.message) },
           { label: p.translate?.label ?? "", icon: Languages, hidden: !p.translate, onSelect: () => look(p.translate?.message) },
           { label: p.todo.label, icon: ListChecks, onSelect: () => look(p.todo.message) },
           "sep",
@@ -341,7 +341,7 @@ export function AiContextMenu() {
         </span>
       </button>
       <button type="button" role="menuitem" onClick={() => look(p.summary.message)} className={item}>
-        <Sparkles className="size-4 text-muted-foreground" />
+        <Bot className="size-4 text-muted-foreground" />
         {p.summary.label}
       </button>
       {p.translate && (

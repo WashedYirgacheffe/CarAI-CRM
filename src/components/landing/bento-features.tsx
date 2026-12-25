@@ -3,11 +3,11 @@
 import {
   CheckCircle2,
   FileSearch,
+  FileText,
   FolderLock,
   MessagesSquare,
   Send,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { AgentAvatar } from "@/components/agentes/agent-avatar";
 
@@ -263,7 +263,7 @@ export function BentoFeaturesSection() {
 
             <div className="border-y border-black/[0.08] py-4">
               <p className="lp-sm inline-flex items-center gap-1.5 font-semibold text-[#151514]">
-                <Sparkles className="size-4 text-[#0063d1]" />
+                <FileText className="size-4 text-[#0063d1]" />
                 生成报价单与写入记忆
               </p>
               <p className="lp-sm mt-1 text-[#5c5c58]">自动套用公司样本、汇率快照与条款</p>

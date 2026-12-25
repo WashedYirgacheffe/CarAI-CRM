@@ -109,7 +109,7 @@ function DataWidget({ item, api }: { item: CanvasItem; api: WidgetApi }) {
       <Shell title={title} loading>
         <div className="space-y-2.5">
           {[70, 90, 55].map((w) => (
-            <div key={w} className="h-3 animate-pulse rounded-full bg-muted" style={{ width: `${w}%` }} />
+            <div key={w} className="skeleton-bone h-3 rounded-full" style={{ width: `${w}%` }} />
           ))}
         </div>
       </Shell>

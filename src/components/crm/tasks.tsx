@@ -173,8 +173,8 @@ export function TaskForm({
                   setDue(presetLocal(p.key, tz));
                 }}
                 className={cn(
-                  "rounded-lg px-2.5 py-1 text-xs transition-colors",
-                  when === p.key ? "bg-primary font-medium text-primary-foreground" : "bg-muted text-foreground/80 hover:bg-muted/70",
+                  "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors",
+                  when === p.key ? "bg-primary text-primary-foreground" : "bg-muted text-foreground/80 hover:bg-muted/70",
                 )}
               >
                 {p.label}

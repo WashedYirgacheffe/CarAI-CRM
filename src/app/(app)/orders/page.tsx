@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { DesktopOnly, MobileCard, MobileList, MobileMeta } from "@/components/crm/mobile-list";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ClickableTableRow, RowChevronCell, RowChevronHead } from "@/components/crm/clickable-row";
 import { StatusBadge } from "@/components/crm/bits";
 import { Pager } from "@/components/crm/customer-filters";
 import { DocFilters } from "@/components/crm/doc-filters";
@@ -100,7 +101,6 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
     <>
       <PageHeader
         title="订单"
-        description="订单可打印为 PI；登记收款后自动计算待收金额。"
         actions={
           can(user, "order.create") && (
             <Button asChild>
@@ -112,7 +112,16 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
         }
       />
       <InsightRow>
-        <InsightCard title="本月订单额" value={yuan(monthTotal)} hint={`${monthCount} 单 · 近 12 个月 ${yuan(yearTotal)}`}>
+        <InsightCard
+          title="本月订单额"
+          value={yuan(monthTotal)}
+          hint={
+            <span className="flex flex-wrap gap-x-2.5 tabular-nums">
+              <span>{monthCount} 单</span>
+              <span>近 12 个月 {yuan(yearTotal)}</span>
+            </span>
+          }
+        >
           <MiniColumns data={monthly.map((v, i) => ({ label: monthLabel(months[i]), value: v }))} money empty="近 12 个月没有订单" />
         </InsightCard>
         <InsightCard title="订单状态" value={`${byStatus.reduce((n, x) => n + x._count._all, 0)} 单`} hint="点一项筛选">
@@ -135,11 +144,12 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
           action={{ href: "/payments?tab=due", label: "去回款" }}
         >
           <Meter value={livePaid} max={liveTotal} tone="var(--chart-2)" label="回款率" />
-          <p className="mt-2 text-xs text-muted-foreground">
-            已收 {yuan(livePaid)} / 订单额 {yuan(liveTotal)}
+          <p className="mt-2 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground tabular-nums">
+            <span>已收 {yuan(livePaid)}</span>
+            <span>订单额 {yuan(liveTotal)}</span>
           </p>
         </InsightCard>
-        <InsightCard title="客户贡献 · 近 12 个月" hint="按订单额，折人民币">
+        <InsightCard title="客户贡献" hint="近 12 个月按订单额折人民币">
           <Breakdown parts={topCustomers} money max={4} empty="近 12 个月没有订单" />
         </InsightCard>
       </InsightRow>
@@ -187,12 +197,13 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
                 <TableHead>下单日期</TableHead>
                 <TableHead>交货日期</TableHead>
                 <TableHead>负责人</TableHead>
+                <RowChevronHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
+                  <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
                     {filters.q || filters.status || filters.owner ? "没有符合条件的订单" : "还没有订单，可以从报价单一键转入"}
                   </TableCell>
                 </TableRow>
@@ -201,7 +212,7 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
                 const st = orderStatus(o.status);
                 const due = round2(Number(o.total) - Number(o.paidAmount));
                 return (
-                  <TableRow key={o.id}>
+                  <ClickableTableRow key={o.id} href={`/orders/${o.id}`}>
                     <TableCell className="pl-4">
                       <Link href={`/orders/${o.id}`} className="font-medium tabular-nums hover:text-primary hover:underline">
                         {o.no}
@@ -232,7 +243,8 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
                     <TableCell className="tabular-nums">{formatDate(o.orderDate, tz)}</TableCell>
                     <TableCell className="tabular-nums">{o.deliveryDate ? formatDate(o.deliveryDate, tz) : "—"}</TableCell>
                     <TableCell className="text-muted-foreground">{o.owner?.name ?? "—"}</TableCell>
-                  </TableRow>
+                    <RowChevronCell />
+                  </ClickableTableRow>
                 );
               })}
             </TableBody>

@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Check, FileSpreadsheet, FileText, LoaderCircle, Plus, RefreshCw, Sparkles, Trash2, Upload } from "@/components/icons";
+import { Check, FileSpreadsheet, FileText, LoaderCircle, Plus, RefreshCw, Trash2, Upload } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -449,11 +449,11 @@ export function TemplateDialog({
                 onOpenChange(false);
               }}
               className={cn(
-                "mb-2 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-[13px] transition-colors",
-                selectedId === null ? "border-brand bg-brand-soft/60 font-medium text-brand" : "border-line hover:bg-muted/60",
+                "mb-2 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-[13px] font-medium transition-colors",
+                selectedId === null ? "border-brand bg-brand-soft/60 text-brand" : "border-line hover:bg-muted/60",
               )}
             >
-              <Sparkles className="size-3.5 shrink-0" />
+              <FileText className="size-3.5 shrink-0" />
               <span className="min-w-0 flex-1 truncate">内置 1:1 精修模板</span>
               {selectedId === null && <Check className="size-3.5 shrink-0" />}
             </button>

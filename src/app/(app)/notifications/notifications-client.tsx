@@ -4,8 +4,9 @@ import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bell, BellOff, Check, CheckCheck, ExternalLink, LoaderCircle, Send, Trash2 } from "@/components/icons";
+import { Bell, BellOff, Check, CheckCheck, ChevronRight, LoaderCircle, Send, Trash2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/crm/empty-state";
 import { StatusBadge } from "@/components/crm/bits";
 import { runAction } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
@@ -95,7 +96,7 @@ export function BrowserPushBanner() {
         // 如果尚未订阅 Web Push，但有本地通知权限，直接用浏览器通知 API 弹一条
         await showBrowserNotification({
           title: "测试通知：浏览器通知已连通",
-          body: "已写入通知历史；如需关闭页面后也能收到，请确保在 HTTPS 下开启后台推送。",
+          body: "已写入通知历史；在线上安全连接下关闭页面后也能继续收到后台推送。",
           link: "/notifications",
           tag: data.notificationId ? `crm-notif-${data.notificationId}` : "crm-test",
         });
@@ -144,25 +145,25 @@ export function BrowserPushBanner() {
                 : isPushReady
                   ? "浏览器后台推送已开启"
                   : isLocalOnly
-                    ? "已开启浏览器通知（建议升级为后台推送）"
+                    ? "已开启页面通知"
                     : isDenied
                       ? "浏览器通知权限已被拦截"
-                      : "开启浏览器后台通知，关闭页面也不漏消息"}
+                      : "开启浏览器后台推送"}
             </p>
             {isPushReady && (
-              <StatusBadge name={`已订阅 ${Math.max(1, status.deviceCount)} 台设备`} color="emerald" />
+              <span className="text-xs text-muted-foreground tabular-nums">已连接 {Math.max(1, status.deviceCount)} 台设备</span>
             )}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {!status.supported
-              ? "请使用最新版 Chrome、Edge 或 Safari 访问以开启系统通知。"
+              ? "请使用最新版 Chrome、Edge 或 Safari 访问。"
               : isPushReady
-                ? "开发信客户激活、到点跟进提醒、审批结果都会通过 Service Worker 直接推送到系统通知栏，即使关闭网页也能收到。"
+                ? "客户回复、到点提醒和审批结果会直接推送到系统通知栏，关闭页面也能收到。"
                 : isDenied
-                  ? "请点击浏览器地址栏左侧的锁头/网站设置图标，将「通知」改为「允许」，再刷新页面。"
+                  ? "请在浏览器地址栏网站设置中将「通知」改为「允许」后刷新。"
                   : !status.secureContext
-                    ? "当前非 HTTPS 环境，仅支持页面打开时弹窗；线上 HTTPS 域名自动支持关闭页面后的后台 Web Push 推送。"
-                    : "开启后，收到客户激活回复或到点提醒时，即使关闭 CRM 页面，浏览器也会在后台弹出系统通知。"}
+                    ? "当前仅支持打开页面时弹窗提醒，上线后会自动支持关闭页面后的后台推送。"
+                    : "开启后，关闭页面也能第一时间收到客户回复与到点提醒。"}
           </p>
         </div>
       </div>
@@ -232,9 +233,9 @@ export function NotificationHistoryList({ rows, tz }: { rows: NotificationRow[];
 
   if (!rows.length) {
     return (
-      <div className="py-16 text-center text-sm text-muted-foreground">
+      <EmptyState icon={Bell} className="py-12">
         当前筛选下暂无通知记录
-      </div>
+      </EmptyState>
     );
   }
 
@@ -267,8 +268,14 @@ export function NotificationHistoryList({ rows, tz }: { rows: NotificationRow[];
         return (
           <li
             key={n.id}
+            onClick={(e) => {
+              if ((e.target as HTMLElement | null)?.closest("a, button")) return;
+              if (window.getSelection()?.toString()) return;
+              if (unread) void markNotificationReadAction(n.id);
+              router.push(href);
+            }}
             className={cn(
-              "group flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-muted/40 md:px-5",
+              "group flex cursor-pointer items-start gap-3 px-4 py-3.5 transition-colors hover:bg-muted/40 md:px-5",
               unread && "bg-primary/[0.03]",
             )}
           >
@@ -287,7 +294,7 @@ export function NotificationHistoryList({ rows, tz }: { rows: NotificationRow[];
                   onClick={() => {
                     if (unread) void markNotificationReadAction(n.id);
                   }}
-                  className={cn("text-sm hover:text-primary", unread ? "font-medium text-foreground" : "text-foreground/80")}
+                  className={cn("text-sm font-medium hover:text-primary", unread ? "text-foreground" : "text-foreground/75")}
                 >
                   {n.title}
                 </Link>
@@ -300,16 +307,6 @@ export function NotificationHistoryList({ rows, tz }: { rows: NotificationRow[];
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <Button size="icon-xs" variant="ghost" asChild title="查看详情">
-                <Link
-                  href={href}
-                  onClick={() => {
-                    if (unread) void markNotificationReadAction(n.id);
-                  }}
-                >
-                  <ExternalLink className="size-3.5" />
-                </Link>
-              </Button>
               {unread && (
                 <Button
                   size="icon-xs"
@@ -332,6 +329,10 @@ export function NotificationHistoryList({ rows, tz }: { rows: NotificationRow[];
               >
                 <Trash2 className="size-3.5" />
               </Button>
+              <ChevronRight
+                aria-hidden
+                className="ml-0.5 size-4 text-muted-foreground/45 transition-all group-hover:translate-x-0.5 group-hover:text-foreground"
+              />
             </div>
           </li>
         );

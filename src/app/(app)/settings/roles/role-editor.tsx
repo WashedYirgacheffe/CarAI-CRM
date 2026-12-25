@@ -67,8 +67,8 @@ export function RoleEditor({
                   type="button"
                   onClick={() => setSelectedId(r.id)}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm",
-                    r.id === selectedId ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "hover:bg-muted",
+                    "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors",
+                    r.id === selectedId ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-foreground/80 hover:bg-muted",
                   )}
                 >
                   <span className="flex items-center gap-1.5">

@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Copy, ExternalLink, Loader2, Pencil, Plus, Sparkles, Trash2, WandSparkles, X } from "@/components/icons";
+import { Bot, Copy, ExternalLink, Loader2, PenLine, Pencil, Plus, Trash2, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -110,7 +110,7 @@ export function ListingEditor({
         <div className="mb-4 rounded-xl bg-brand-soft/40 p-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <p className="flex items-center gap-1.5 text-[13px] font-medium text-brand-ink">
-              <Sparkles className="size-4" /> AI 优化 Listing
+              <Bot className="size-4" /> AI 优化产品文案
             </p>
             <Input
               value={focus}
@@ -119,9 +119,9 @@ export function ListingEditor({
               className="h-8 flex-1 bg-card text-[13px]"
               aria-label="AI 优化的要求"
             />
-            <Button size="sm" disabled={thinking} onClick={optimize}>
-              {thinking ? <Loader2 /> : <WandSparkles />}
-              {thinking ? "正在写…" : empty ? "帮我写" : "优化"}
+            <Button size="sm" variant="outline" disabled={thinking} onClick={optimize}>
+              {thinking ? <Loader2 /> : <PenLine />}
+              {thinking ? "正在写…" : empty ? "生成文案" : "优化文案"}
             </Button>
           </div>
           {!draft && !thinking && (
@@ -290,8 +290,8 @@ export function CardPreview({ url, priceUrl, version }: { url: string; priceUrl:
               aria-checked={device === d}
               onClick={() => setDevice(d)}
               className={cn(
-                "rounded-lg px-2.5 py-0.5",
-                device === d ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground",
+                "rounded-lg px-2.5 py-0.5 font-medium transition-colors",
+                device === d ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
               )}
             >
               {d === "mobile" ? "手机" : "电脑"}

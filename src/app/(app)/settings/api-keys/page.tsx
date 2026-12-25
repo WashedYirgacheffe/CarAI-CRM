@@ -65,7 +65,7 @@ export default async function ApiKeysPage() {
     <>
       <PageHeader
         title="CLI 与外部 Agent 接入"
-        description="复制一句话提示词发给 WorkBuddy、OpenClaw、Claude Code、Codex、GPT 等 AI 助手，即可自动安装并连接 carcrm；外发消息与删除操作强制二次确认"
+        description="生成外部 AI 助手一键接入提示词并管理访问令牌"
       />
       <ApiKeysClient
         baseUrl={baseUrl}

@@ -96,12 +96,14 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
       key={key}
       href={tabHref(key)}
       className={cn(
-        "flex shrink-0 items-center gap-2 rounded-[10px] px-3 py-1.5 text-sm transition-colors lg:shrink",
-        tab === key ? "bg-primary font-medium text-primary-foreground" : "text-foreground/80 hover:bg-muted",
+        "flex shrink-0 items-center gap-2 rounded-[10px] px-3 py-1.5 text-sm font-medium transition-colors lg:shrink",
+        tab === key ? "bg-primary text-primary-foreground" : "text-foreground/80 hover:bg-muted",
       )}
     >
       <span className="truncate">{label}</span>
-      <span className="ml-auto pl-2 text-xs font-normal text-muted-foreground tabular-nums">{count(key)}</span>
+      <span className={cn("ml-auto pl-2 text-xs font-normal tabular-nums", tab === key ? "text-primary-foreground/75" : "text-muted-foreground")}>
+        {count(key)}
+      </span>
     </Link>
   );
   const tabLabel = TABS.find((t) => t.key === tab)!.label;
@@ -111,7 +113,7 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
     <>
       <PageHeader
         title="线索 / 询盘"
-        description={ruleSummary.slice(0, 2).join(" · ")}
+        description={ruleSummary.slice(0, 2).join("，")}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <LeadRulesButton

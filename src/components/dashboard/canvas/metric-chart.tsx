@@ -31,8 +31,8 @@ function Columns({ result }: { result: MetricResult }) {
     <div className="pt-1">
       <p className="h-5 text-xs text-muted-foreground" aria-live="polite">
         <span className="font-medium text-foreground tabular-nums">{fmtMetric(data[focus].value, result.unit)}</span>
-        <span className="ml-1.5">{data[focus].label}</span>
-        {hover === null && <span className="ml-1.5">· 最高</span>}
+        <span className="ml-2">{data[focus].label}</span>
+        {hover === null && <span className="ml-2">最高</span>}
       </p>
       <div className="mt-2 flex h-44 items-end gap-[2px]" role="img" aria-label={`${result.title}柱状图`} onMouseLeave={() => setHover(null)}>
         {data.map((d, i) => (

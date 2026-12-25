@@ -28,34 +28,49 @@ export function Sparkline({ values, className, label }: { values: number[]; clas
   const id = useId();
   const max = Math.max(...values, 0);
   const n = values.length;
-  if (n < 2) return null;
-  const x = (i: number) => (i / (n - 1)) * 100;
+  if (n < 1) return null;
+  const x = (i: number) => (n === 1 ? 50 : (i / (n - 1)) * 100);
   const y = (v: number) => 30 - (max ? (v / max) * 26 : 0);
   const line = values.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ");
+  const isolated = values.reduce<number[]>((acc, v, i) => {
+    const prevZero = i === 0 || values[i - 1] === 0;
+    const nextZero = i === n - 1 || values[i + 1] === 0;
+    if ((n === 1 || (v > 0 && prevZero && nextZero)) && i !== n - 1) acc.push(i);
+    return acc;
+  }, []);
   const last = values[n - 1];
   return (
     <div className={cn("relative h-8", className)} role="img" aria-label={label}>
-      <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
-        <defs>
-          <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" stopColor="var(--chart-1)" stopOpacity="0.18" />
-            <stop offset="1" stopColor="var(--chart-1)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path d={`${line} L100,32 L0,32 Z`} fill={`url(#${id})`} />
-        <path
-          d={line}
-          fill="none"
-          stroke="var(--chart-1)"
-          strokeWidth="2"
-          vectorEffect="non-scaling-stroke"
-          strokeLinejoin="round"
-          strokeLinecap="round"
+      {n >= 2 && (
+        <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
+          <defs>
+            <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0" stopColor="var(--chart-1)" stopOpacity="0.18" />
+              <stop offset="1" stopColor="var(--chart-1)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <path d={`${line} L100,32 L0,32 Z`} fill={`url(#${id})`} />
+          <path
+            d={line}
+            fill="none"
+            stroke="var(--chart-1)"
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="miter"
+            strokeLinecap="square"
+          />
+        </svg>
+      )}
+      {isolated.map((i) => (
+        <span
+          key={i}
+          className="absolute size-1.5 -translate-1/2 rounded-[1px] bg-[var(--chart-1)] ring-2 ring-card"
+          style={{ left: `${x(i)}%`, top: `${(y(values[i]) / 32) * 100}%` }}
         />
-      </svg>
+      ))}
       <span
-        className="absolute size-2 -translate-1/2 rounded-full bg-[var(--chart-1)] ring-2 ring-card"
-        style={{ left: "100%", top: `${(y(last) / 32) * 100}%` }}
+        className="absolute size-2 -translate-1/2 rounded-[2px] bg-[var(--chart-1)] ring-2 ring-card"
+        style={{ left: `${x(n - 1)}%`, top: `${(y(last) / 32) * 100}%` }}
       />
     </div>
   );
@@ -97,7 +112,7 @@ export function PaceChart({ cur, prev, today }: { cur: number[]; prev: number[];
           </div>
         ))}
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
-          <path d={`${path(curShown)} L${x(curShown.length - 1)},${H} L0,${H} Z`} fill="var(--chart-1)" fillOpacity="0.1" />
+          {curShown.length > 1 && <path d={`${path(curShown)} L${x(curShown.length - 1)},${H} L0,${H} Z`} fill="var(--chart-1)" fillOpacity="0.1" />}
           <path
             d={path(prev)}
             fill="none"
@@ -105,29 +120,38 @@ export function PaceChart({ cur, prev, today }: { cur: number[]; prev: number[];
             strokeOpacity="0.4"
             strokeWidth="2"
             vectorEffect="non-scaling-stroke"
-            strokeLinejoin="round"
+            strokeLinejoin="miter"
           />
-          <path
-            d={path(curShown)}
-            fill="none"
-            stroke="var(--chart-1)"
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
+          {curShown.length > 1 && (
+            <path
+              d={path(curShown)}
+              fill="none"
+              stroke="var(--chart-1)"
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="miter"
+              strokeLinecap="square"
+            />
+          )}
         </svg>
-        {/* 十字线 + 读数 */}
+        {/* 单点（月初第 1 天）也要显式绘制方形标记 */}
+        {curShown.length === 1 && (
+          <span
+            className="pointer-events-none absolute size-2.5 -translate-1/2 rounded-[2px] bg-[var(--chart-1)] ring-2 ring-card"
+            style={{ left: pct(0), top: `${(y(curShown[0]) / H) * 100}%` }}
+          />
+        )}
+        {/* 十字线 + 方形读数标记 */}
         <div className="pointer-events-none absolute inset-y-0 w-px bg-foreground/20" style={{ left: pct(h) }} />
         {h < curShown.length && (
           <span
-            className="pointer-events-none absolute size-2.5 -translate-1/2 rounded-full bg-[var(--chart-1)] ring-2 ring-card"
+            className="pointer-events-none absolute size-2.5 -translate-1/2 rounded-[2px] bg-[var(--chart-1)] ring-2 ring-card"
             style={{ left: pct(h), top: `${(y(cur[h]) / H) * 100}%` }}
           />
         )}
         {h < prev.length && (
           <span
-            className="pointer-events-none absolute size-2 -translate-1/2 rounded-full bg-muted-foreground/50 ring-2 ring-card"
+            className="pointer-events-none absolute size-2 -translate-1/2 rounded-[2px] bg-muted-foreground/50 ring-2 ring-card"
             style={{ left: pct(h), top: `${(y(prev[h]) / H) * 100}%` }}
           />
         )}
@@ -268,11 +292,15 @@ export function SegmentBar({
           );
         })}
       </div>
-      <p className="mt-2 h-4 text-xs text-muted-foreground tabular-nums">
+      <p className="mt-2 flex h-4 items-center gap-2 text-xs text-muted-foreground tabular-nums">
         {cur ? (
           <>
-            <span className="text-foreground">{cur.label}</span> · {cur.value}
-            {unit} · {Math.round((cur.value / total) * 100)}%
+            <span className="text-foreground">{cur.label}</span>
+            <span>
+              {cur.value}
+              {unit}
+            </span>
+            <span>{Math.round((cur.value / total) * 100)}%</span>
           </>
         ) : (
           <>
@@ -396,11 +424,18 @@ export function Heatmap({ days, today }: { days: HeatDay[]; today: string }) {
         </div>
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <p className="min-h-4 tabular-nums">
+        <p className="flex min-h-4 flex-wrap items-center gap-x-2.5 tabular-nums">
           {cur ? (
             <>
-              <span className="text-foreground">{fmtDay(cur.key)}</span> · 共 {cur.total} 次
-              {cur.parts.filter(([, v]) => v).map(([k, v]) => ` · ${k} ${v}`)}
+              <span className="text-foreground">{fmtDay(cur.key)}</span>
+              <span>共 {cur.total} 次</span>
+              {cur.parts
+                .filter(([, v]) => v)
+                .map(([k, v]) => (
+                  <span key={k}>
+                    {k} {v}
+                  </span>
+                ))}
             </>
           ) : (
             `近 ${weeks} 周共 ${sum} 次跟进与发出`
@@ -494,8 +529,9 @@ export function StackedDaily({
                     i > labels.length / 2 ? "right-0" : "left-0",
                   )}
                 >
-                  <p className="mb-1 text-muted-foreground">
-                    {l} · 共 {totals[i]}
+                  <p className="mb-1 flex items-center justify-between gap-2 text-muted-foreground">
+                    <span>{l}</span>
+                    <span className="tabular-nums">共 {totals[i]}</span>
                   </p>
                   {series.map((s) => (
                     <p key={s.label} className="flex items-center gap-1.5 whitespace-nowrap">
@@ -780,10 +816,14 @@ export function MatrixHeat({ rows, labels, unit = "次" }: { rows: { label: stri
         </div>
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <p className="min-h-4 tabular-nums">
+        <p className="flex min-h-4 flex-wrap items-center gap-x-2.5 tabular-nums">
           {cur ? (
             <>
-              <span className="text-foreground">{cur.who}</span> · {cur.day} · {cur.v} {unit}
+              <span className="text-foreground">{cur.who}</span>
+              <span>{cur.day}</span>
+              <span>
+                {cur.v} {unit}
+              </span>
             </>
           ) : (
             "悬停格子查看当天次数"

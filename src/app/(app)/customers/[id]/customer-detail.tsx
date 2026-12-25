@@ -4,7 +4,7 @@ import { CardSky } from "@/components/agentes/sky";
 import { useState, useSyncExternalStore } from "react";
 import { HeroPage, HeroText, markBack } from "@/lib/nav-hero";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ChevronLeft,
   ChevronRight,
@@ -214,6 +214,7 @@ export function CustomerDetail({
   comms: CommsProp;
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [modal, setModal] = useState<Modal>(null);
   const [editingOpp, setEditingOpp] = useState<OpportunityView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -235,6 +236,26 @@ export function CustomerDetail({
   const primaryWa = contacts.find((x) => x.whatsapp || x.phone)?.whatsapp ?? contacts.find((x) => x.phone)?.phone ?? null;
   const composeHref = comms.mailEnabled && primaryEmail ? `/mail/compose?to=${encodeURIComponent(primaryEmail)}` : null;
   const showWa = comms.waEnabled || comms.wa.length > 0;
+  const allowedTabs = [
+    "timeline",
+    ...(perms.viewOpportunity ? ["opps"] : []),
+    ...(quotations ? ["quotations"] : []),
+    ...(orders ? ["orders"] : []),
+    "files",
+    "tasks",
+    "mails",
+    ...(showWa ? ["wa"] : []),
+    ...(comms.social.length > 0 ? ["social"] : []),
+  ];
+  const urlTab = searchParams.get("tab");
+  const activeTab = urlTab && allowedTabs.includes(urlTab) ? urlTab : "timeline";
+  const setActiveTab = (nextTab: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    if (nextTab === "timeline") next.delete("tab");
+    else next.set("tab", nextTab);
+    const qs = next.toString();
+    router.replace(qs ? `/customers/${c.id}?${qs}` : `/customers/${c.id}`, { scroll: false });
+  };
   const canClaim = access.inPool && perms.claim;
   const openOpps = opportunities.filter((o) => o.stageKind === "OPEN");
   const openTasks = tasks.filter((t) => !t.done);
@@ -349,14 +370,11 @@ export function CustomerDetail({
                     disabled={!canEdit}
                     onSave={(url) => setCustomerAvatarAction(c.id, url)}
                   />
-                  <span
-                    className={cn(
-                      "pointer-events-none absolute -right-1.5 -bottom-1.5 rounded-full px-1.5 py-px text-[10px] font-medium ring-2 ring-card",
-                      access.inPool ? "bg-amber-100 text-amber-700" : "bg-primary text-primary-foreground",
-                    )}
-                  >
-                    {access.inPool ? "公海" : "私海"}
-                  </span>
+                  {access.inPool && (
+                    <span className="pointer-events-none absolute -right-1.5 -bottom-1.5 rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-medium text-amber-700 ring-2 ring-card">
+                      公海
+                    </span>
+                  )}
                 </div>
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -385,7 +403,7 @@ export function CustomerDetail({
               </div>
 
               {standardRemark && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1.5">
                   <div className="min-w-0">
                     <div className="text-[11px] text-muted-foreground">标准识别名 / 微信备注</div>
                     <div className="truncate font-mono text-xs text-foreground" title={standardRemark}>
@@ -512,16 +530,12 @@ export function CustomerDetail({
         <div className={cn("min-w-0 max-xl:contents xl:col-start-2 xl:space-y-4", research && "xl:row-start-2 2xl:row-start-1")}>
           <section
             aria-label="客户往来"
-            // 最常用的模块：放在中栏最上面，带品牌色描边和更高的阴影，跟其他卡片区分开
-            className="surface relative shadow-e2 ring-1 ring-brand/20 max-xl:order-4"
+            className="surface relative shadow-e2 max-xl:order-4"
           >
-            <Tabs defaultValue="timeline" className="gap-0">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-0">
               {/* 页签吸顶（顶栏下方） */}
-              <div className="sticky top-[calc(3rem+env(safe-area-inset-top))] z-20 flex items-center gap-2 overflow-x-auto rounded-t-2xl border-b border-brand/15 bg-[linear-gradient(180deg,var(--brand-soft),var(--card))] bg-card px-1 [scrollbar-width:none] md:top-[calc(3.5rem+env(safe-area-inset-top))] md:px-3">
-                <span className="flex shrink-0 items-center gap-1.5 pl-2 text-[13px] font-semibold text-brand-ink max-md:hidden">
-                  <span aria-hidden className="size-1.5 rounded-full bg-brand" />
-                  客户往来
-                </span>
+              <div className="sticky top-[calc(3rem+env(safe-area-inset-top))] z-20 flex items-center gap-2 overflow-x-auto rounded-t-2xl border-b border-border/70 bg-card px-1 [scrollbar-width:none] md:top-[calc(3.5rem+env(safe-area-inset-top))] md:px-3">
+                <span className="shrink-0 pl-2 text-[13px] font-medium text-foreground max-md:hidden">客户往来</span>
                 <TabsList className="my-1.5">
                   <TabsTrigger value="timeline" className="px-3">
                     动态 {activities.length > 0 && <TabCount n={activities.length} />}
@@ -992,8 +1006,8 @@ function Timeline({ activities, tz, customerId }: { activities: ActivityView[]; 
             aria-selected={kind === k.key}
             onClick={() => setKind(k.key)}
             className={cn(
-              "rounded-[10px] px-3 py-1 text-xs transition-colors",
-              kind === k.key ? "bg-primary/10 font-medium text-primary" : "bg-muted text-muted-foreground hover:text-foreground",
+              "rounded-[10px] px-3 py-1 text-xs font-medium transition-colors",
+              kind === k.key ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground hover:text-foreground",
             )}
           >
             {k.label} <span className="tabular-nums opacity-70">{count(k.key)}</span>

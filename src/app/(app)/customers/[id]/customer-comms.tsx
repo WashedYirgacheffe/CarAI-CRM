@@ -3,7 +3,7 @@
 import { WaMedia, waCaption, type WaMediaInfo } from "@/components/crm/wa-media";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight, LoaderCircle, Paperclip, PenSquare, RefreshCw, Sparkles } from "@/components/icons";
+import { ArrowDownLeft, ArrowUpRight, Bot, LoaderCircle, Paperclip, PenSquare, RefreshCw } from "@/components/icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { SocialIcon } from "@/components/crm/social-icon";
@@ -60,8 +60,9 @@ export function CustomerMails({ rows, tz, composeHref }: { rows: CustomerMailRow
                   {m.attachments.length > 0 && <Paperclip className="size-3 text-muted-foreground" />}
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatDateTime(m.date, tz)}</span>
                 </div>
-                <p className="truncate pl-5 text-xs text-muted-foreground">
-                  {m.peer} · {m.snippet}
+                <p className="flex items-center gap-2 truncate pl-5 text-xs text-muted-foreground">
+                  <span className="shrink-0">{m.peer}</span>
+                  <span className="truncate opacity-80">{m.snippet}</span>
                 </p>
               </button>
               {open === m.id && (
@@ -166,9 +167,10 @@ export function CustomerSocialMessages({ rows, tz }: { rows: CustomerSocialRow[]
                 )
               }
             >
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-2">
                 <SocialIcon platform={head.platform} className="size-4" />
-                {head.peer ?? "私信会话"} · 最近 {list.length} 条
+                <span>{head.peer ?? "私信会话"}</span>
+                <span className="text-muted-foreground">最近 {list.length} 条</span>
               </span>
             </PaneToolbar>
             <div className="max-h-[28rem] space-y-1.5 overflow-y-auto rounded-xl bg-muted/40 p-3">
@@ -177,9 +179,10 @@ export function CustomerSocialMessages({ rows, tz }: { rows: CustomerSocialRow[]
                   <div className={cn("max-w-[80%] rounded-lg px-2.5 py-1 text-sm shadow-xs", m.fromMe ? "bg-primary/12" : "bg-card")}>
                     <p className="whitespace-pre-wrap break-words">{m.body}</p>
                     {m.translation && <p className="mt-1 border-t border-foreground/10 pt-1 text-xs whitespace-pre-wrap text-muted-foreground">{m.translation}</p>}
-                    <p className={cn("text-right text-[11px] tabular-nums", m.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
-                      {m.status === "failed" ? "发送失败 · " : m.status === "queued" || m.status === "sending" ? "待发送 · " : ""}
-                      {formatDateTime(m.timestamp, tz)}
+                    <p className={cn("flex items-center justify-end gap-1.5 text-[11px] tabular-nums", m.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
+                      {m.status === "failed" && <span>发送失败</span>}
+                      {(m.status === "queued" || m.status === "sending") && <span>待发送</span>}
+                      <span>{formatDateTime(m.timestamp, tz)}</span>
                     </p>
                   </div>
                 </div>
@@ -250,7 +253,7 @@ export function CustomerAiPanel({
       title="AI 助手"
       icon={
         <span className="flex size-6 items-center justify-center rounded-lg bg-brand-soft text-brand-ink">
-          <Sparkles className="size-3.5" />
+          <Bot className="size-3.5" />
         </span>
       }
       action={
@@ -289,17 +292,17 @@ export function CustomerAiPanel({
       ) : busy === tab ? (
         <div className="space-y-2 py-1" aria-live="polite">
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <LoaderCircle className="size-3.5 animate-spin" /> AI 正在读这个客户的往来记录…
+            <LoaderCircle className="size-3.5" /> AI 正在读这个客户的往来记录…
           </p>
-          <div className="h-3 w-11/12 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-4/5 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-3/5 animate-pulse rounded bg-muted" />
+          <div className="skeleton-bone h-3 w-11/12 rounded" />
+          <div className="skeleton-bone h-3 w-4/5 rounded" />
+          <div className="skeleton-bone h-3 w-3/5 rounded" />
         </div>
       ) : (
         <div className="space-y-2 py-2 text-center">
           <p className="text-xs text-muted-foreground">{AI_TABS.find((x) => x[0] === tab)![2]}</p>
           <Button size="sm" variant="outline" onClick={() => generate(tab, false)}>
-            <Sparkles /> 生成
+            <Bot /> 生成分析
           </Button>
         </div>
       )}

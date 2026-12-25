@@ -16,10 +16,8 @@ import {
   Printer,
   Search,
   Settings2,
-  Sparkles,
   Trash2,
   Upload,
-  WandSparkles,
 } from "@/components/icons";
 import { ConfirmDialog } from "@/components/crm/confirm-dialog";
 import { Button } from "@/components/ui/button";
@@ -591,8 +589,8 @@ export function Workbench({
               aria-selected={view === v}
               onClick={() => setView(v)}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                view === v ? "bg-accent font-medium text-accent-foreground" : "text-foreground/70 hover:bg-muted",
+                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                view === v ? "bg-accent text-accent-foreground" : "text-foreground/70 hover:bg-muted",
               )}
             >
               {v === "edit" ? "编辑" : fill ? "直填预览" : "预览"}
@@ -626,7 +624,7 @@ export function Workbench({
       {/* 左：填表 / AI 对话 */}
       <aside className={cn("flex min-h-0 w-full min-w-0 flex-1 flex-col lg:w-[440px] lg:flex-none lg:border-r lg:border-line", view === "preview" && "max-lg:hidden")}>
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
-          <WandSparkles className="size-4 text-brand" />
+          <FileText className="size-4 text-brand" />
           <h1 className="text-[15px] font-semibold">AI 单据制作</h1>
           <div className="ml-auto">{typeMenu}</div>
         </div>
@@ -644,8 +642,8 @@ export function Workbench({
               aria-selected={mode === k}
               onClick={() => setMode(k)}
               className={cn(
-                "rounded-lg px-3 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                mode === k ? "bg-accent font-medium text-accent-foreground" : "text-foreground/70 hover:bg-muted",
+                "rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                mode === k ? "bg-accent text-accent-foreground" : "text-foreground/70 hover:bg-muted",
               )}
             >
               {label}
@@ -754,7 +752,7 @@ export function Workbench({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="sm" variant="outline" className="max-w-[11rem]" title="切换内置 1:1 模板或企业原版模板">
-                    {activeTemplate ? <FileSpreadsheet className="size-3.5 text-ok" /> : <Sparkles className="size-3.5 text-brand" />}
+                    {activeTemplate ? <FileSpreadsheet className="size-3.5 text-ok" /> : <FileText className="size-3.5 text-brand" />}
                     <span className="truncate">{activeTemplate ? activeTemplate.name : "1:1 精修版"}</span>
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </Button>
@@ -762,7 +760,7 @@ export function Workbench({
                 <DropdownMenuContent align="end" className="w-64">
                   <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">导出与套打模板</DropdownMenuLabel>
                   <DropdownMenuItem onSelect={() => setTemplateId(null)} className={cn(!templateId && "bg-accent font-medium")}>
-                    <Sparkles className="size-3.5 text-brand" />
+                    <FileText className="size-3.5 text-brand" />
                     <span className="flex-1">内置 1:1 精修模板</span>
                     {!templateId && <Check className="size-3.5" />}
                   </DropdownMenuItem>

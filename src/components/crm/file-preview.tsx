@@ -14,11 +14,11 @@ import {
   Download,
   Eye,
   FileText,
+  Bot,
   Languages,
   Loader2,
   Mail,
   PanelRight,
-  Sparkles,
   Table2,
   X,
 } from "@/components/icons";
@@ -142,7 +142,7 @@ const viewingOf = (f: PreviewFile): Viewing | null =>
 const QUICK = [
   {
     label: "总结分析",
-    icon: Sparkles,
+    icon: Bot,
     prompt:
       "帮我总结分析这个文件：是什么单据 / 文件，关键信息（双方、金额、数量、品名规格、日期、条款）列出来，有没有要注意的风险或异常，下一步该做什么。",
   },
@@ -301,7 +301,7 @@ function PreviewOverlay({
           {canAi && (
             <>
               <button type="button" className={cn(bar, "text-brand-ink max-sm:hidden")} onClick={() => ask(QUICK[0].prompt)}>
-                <Sparkles />
+                <Bot />
                 <span className="max-lg:hidden">AI 总结</span>
               </button>
               <button

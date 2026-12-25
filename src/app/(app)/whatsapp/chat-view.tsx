@@ -40,7 +40,6 @@ import {
   Reply,
   RotateCcw,
   Send,
-  Sparkles,
   Star,
   StarOff,
   Trash2,
@@ -563,7 +562,7 @@ export function ChatView({
           { label: "问 AI", icon: Eye, onSelect: () => sendToAi(aiTargetOf(el)) },
         ]
       : [
-          { label: "帮我回复", icon: Sparkles, onSelect: () => aiReply(m) },
+          { label: "帮我回复", icon: Reply, onSelect: () => aiReply(m) },
           { label: "翻译", icon: Languages, hidden: !caption || !looksForeign(caption, 2) || (trOn && !!m.translation), onSelect: () => translateOne(m) },
           { label: "问 AI", icon: Eye, onSelect: () => sendToAi(aiTargetOf(el)) },
         ];

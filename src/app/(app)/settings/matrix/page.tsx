@@ -39,7 +39,7 @@ export default async function MatrixSettingsPage() {
     <>
       <PageHeader
         title="社媒运行"
-        description="社媒账号的浏览器环境默认跑在负责人电脑上的车车 CRM 桌面版里。需要电脑关机时也能执行，可以打开云端运行器。"
+        description="管理本地桌面端设备与云端运行器"
       />
       <MatrixRunSettings
         cloudConfigured={cloudConfigured()}
