@@ -76,7 +76,7 @@ services:
     restart: unless-stopped
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?请在 .env 中设置 APP_DOMAIN（域名，已解析到本机）}
-      LANDING_DOMAIN: ${LANDING_DOMAIN:-}
+      LANDING_DOMAIN: ${LANDING_DOMAIN:-caraicrm.com}
     ports:
       - "80:80"
       - "443:443"
