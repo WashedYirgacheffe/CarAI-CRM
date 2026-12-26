@@ -3,6 +3,8 @@ import { prisma, tenantDb } from "@/server/db";
 import { can, type CurrentUser } from "@/server/auth";
 import { getCustomerForUser } from "@/server/customers";
 import { docScopeWhere } from "@/server/documents";
+import { canUseInbox, revealer, threadScope } from "@/server/inbox";
+import { canUseTradeDocs } from "@/server/trade-docs";
 import { inScope, ownedWhere, scopeOwnerIds } from "@/server/scope";
 import { getObject } from "@/server/storage";
 import { MAIL_INTENTS, MAIL_PRIORITIES } from "@/server/ai";
@@ -26,7 +28,9 @@ export async function customerContext(user: CurrentUser, customerId: string) {
   const wa = can(user, "whatsapp.use") ? await prisma.waAccount.findUnique({ where: { userId: user.id }, select: { id: true } }) : null;
   const [acts, quotes, mails, chats, contacts] = await Promise.all([
     db.activity.findMany({ where: { customerId }, orderBy: { createdAt: "desc" }, take: 8, include: { user: { select: { name: true } } } }),
-    can(user, "quotation.view") ? db.quotation.findMany({ where: { customerId }, orderBy: { quoteDate: "desc" }, take: 5 }) : [],
+    can(user, "quotation.view")
+      ? db.quotation.findMany({ where: { AND: [{ customerId }, await docScopeWhere(user)] }, orderBy: { quoteDate: "desc" }, take: 5 })
+      : [],
     can(user, "mail.use")
       ? db.mailMessage.findMany({
           where: { customerId, account: { userId: user.id } },
@@ -84,7 +88,7 @@ export async function customerContext(user: CurrentUser, customerId: string) {
       date: formatDateTime(q.quoteDate, tz).slice(0, 10),
       total: formatAmount(q.total.toString(), q.currency),
       status: quotationStatus(q.status).label,
-      shareUrl: quotationShareUrl(q.id),
+      shareUrl: q.approval === "PENDING" || q.approval === "REJECTED" || q.status === "DRAFT" ? null : quotationShareUrl(q.id),
     })),
     mails: mails.map((m) => ({ at: formatDateTime(m.date, tz), sent: m.folder === "SENT", subject: m.subject, snippet: clip(m.snippet, 160) })),
     whatsappChats: chats.map((ch) => ({ chatId: ch.id, name: ch.name || (ch.phone ? `+${ch.phone}` : "WhatsApp") })),
@@ -93,6 +97,7 @@ export async function customerContext(user: CurrentUser, customerId: string) {
 }
 
 export async function searchProducts(user: CurrentUser, raw: string) {
+  if (!can(user, "product.view")) return { error: "没有查看产品的权限" };
   const q = raw.trim().slice(0, 60);
   const has = { contains: q, mode: "insensitive" as const };
   const rows = await tenantDb(user.tenantId).product.findMany({
@@ -131,7 +136,7 @@ export async function listQuotations(user: CurrentUser, customerId?: string) {
       date: formatDateTime(q.quoteDate, user.timezone).slice(0, 10),
       total: formatAmount(q.total.toString(), q.currency),
       status: quotationStatus(q.status).label,
-      shareUrl: quotationShareUrl(q.id),
+      shareUrl: q.approval === "PENDING" || q.approval === "REJECTED" || q.status === "DRAFT" ? null : quotationShareUrl(q.id),
     })),
   };
 }
@@ -698,10 +703,15 @@ export async function listOrders(user: CurrentUser, a: { status?: string; custom
 // ── 全局 CRM 详情与扩展查询（覆盖出运、回款、审批、社媒私信、外贸单据、线索入池规则、系统配置） ──
 
 export async function getLeadIntakeRulesTool(user: CurrentUser) {
+  if (!can(user, "lead.view") && !can(user, "settings.business")) return { error: "没有查看线索入池规则的权限" };
   const db = tenantDb(user.tenantId);
+  const canSeeAllMailboxes = user.isOwner || can(user, "settings.business") || can(user, "lead.assign");
   const [tenant, mailboxes] = await Promise.all([
     prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { leadIntakeRules: true } }),
-    db.mailAccount.findMany({ select: { id: true, email: true, autoLead: true, user: { select: { name: true } } } }),
+    db.mailAccount.findMany({
+      where: canSeeAllMailboxes ? {} : { userId: user.id },
+      select: { id: true, email: true, autoLead: true, user: { select: { name: true } } },
+    }),
   ]);
   const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
   return {
@@ -918,14 +928,19 @@ export async function listApprovals(user: CurrentUser, a: { status?: string }) {
 }
 
 export async function listSocialThreads(user: CurrentUser, a: { unread?: boolean; query?: string }) {
+  if (!canUseInbox(user)) return { error: "没有查看社媒收件箱的权限" };
   const q = (a.query ?? "").trim().slice(0, 60);
   const has = { contains: q, mode: "insensitive" as const };
+  const rev = revealer(user);
   const rows = await tenantDb(user.tenantId).socialThread.findMany({
     where: {
-      archived: false,
-      ...(can(user, "matrix.manage") ? {} : { OR: [{ assigneeId: user.id }, { assigneeId: null }] }),
-      ...(a.unread ? { unread: { gt: 0 } } : {}),
-      ...(q ? { OR: [{ peerName: has }, { lastText: has }] } : {}),
+      AND: [
+        threadScope(user),
+        { archived: false },
+        ...(a.unread ? [{ unread: { gt: 0 } }] : []),
+        // 无 matrix.reveal 时禁止通过 lastText/peerHandle 搜索反推明文联系方式
+        ...(q ? [{ OR: rev.ok ? [{ peerName: has }, { lastText: has }] : [{ peerName: has }] }] : []),
+      ],
     },
     orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
     take: 15,
@@ -934,11 +949,11 @@ export async function listSocialThreads(user: CurrentUser, a: { unread?: boolean
   return {
     threads: rows.map((t) => ({
       threadId: t.id,
-      href: `/inbox?thread=${t.id}`,
+      href: `/inbox?t=${t.id}`,
       platform: t.platform,
       peer: t.peerName,
       unread: t.unread,
-      last: clip(t.lastText, 120),
+      last: clip(rev.text(t.lastText ?? ""), 120),
       customer: t.customer?.name ?? null,
       at: t.lastMessageAt ? formatDateTime(t.lastMessageAt, user.timezone) : null,
     })),
@@ -946,10 +961,15 @@ export async function listSocialThreads(user: CurrentUser, a: { unread?: boolean
 }
 
 export async function listTradeDocs(user: CurrentUser, a: { query?: string }) {
+  if (!canUseTradeDocs(user)) return { error: "没有查看外贸单据的权限" };
   const q = (a.query ?? "").trim().slice(0, 60);
   const has = { contains: q, mode: "insensitive" as const };
+  const scope = await scopeOwnerIds(user);
   const rows = await tenantDb(user.tenantId).tradeDoc.findMany({
-    where: q ? { OR: [{ no: has }, { buyer: has }, { type: has }] } : {},
+    where: {
+      ...(scope ? { ownerId: { in: scope } } : {}),
+      ...(q ? { OR: [{ no: has }, { buyer: has }, { type: has }] } : {}),
+    },
     orderBy: { updatedAt: "desc" },
     take: 15,
   });

@@ -2,6 +2,7 @@
 
 import { deleteFileAction, saveAttachmentAction, updateFileAction } from "@/app/(app)/files/actions";
 import { requireUser } from "@/server/auth";
+import { prisma } from "@/server/db";
 import { sendMailAction, setMailDoneAction } from "@/app/(app)/mail/actions";
 import { sendCrmFileAction, sendFormAction, sendProductAction, sendQuotationAction, sendWaMessageAction } from "@/app/(app)/whatsapp/actions";
 import { deleteTaskAction, saveTaskAction, snoozeTaskAction, toggleTaskAction } from "@/app/(app)/schedule/actions";
@@ -83,7 +84,7 @@ const out = (r: ActionState, fallback: string, extra?: Partial<ActionResult>): A
  * 权限、数据范围、校验都由这些动作自己负责，和在页面里手动操作完全一样。
  */
 export async function runAiActionAction(kind: string, raw: Record<string, string>): Promise<ActionResult> {
-  await requireUser();
+  const user = await requireUser();
   if (!isAiActionKind(kind)) return { ok: false, message: "未知操作" };
   const p = Object.fromEntries(Object.entries(raw ?? {}).map(([k, v]) => [k, typeof v === "string" ? v : String(v ?? "")]));
   switch (kind) {
@@ -130,7 +131,7 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
         hrefLabel: "看日程",
       });
     case "snooze_task":
-      return out(await snoozeTaskAction(p.taskId, (p.preset || "tomorrow_morning") as TimePreset), "已推迟提醒");
+      return out(await snoozeTaskAction(p.taskId, (p.preset || "tomorrow") as TimePreset), "已推迟提醒");
     case "add_followup":
       return out(await addFollowUpAction({}, form(p, ["customerId", "method", "content"])), "已记录跟进");
     case "create_lead":
@@ -259,7 +260,10 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
       } catch {
         return { ok: false, message: "规则参数格式不正确" };
       }
-      return out(await saveLeadIntakeRulesAction(parsed), "线索入池条件已保存", { href: "/leads", hrefLabel: "打开线索页" });
+      // 与现有企业规则合并，防止局部配置卡片误覆盖未展示的高级条件
+      const tenant = await prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { leadIntakeRules: true } });
+      const current = (tenant?.leadIntakeRules && typeof tenant.leadIntakeRules === "object" ? tenant.leadIntakeRules : {}) as Record<string, unknown>;
+      return out(await saveLeadIntakeRulesAction({ ...current, ...parsed }), "线索入池条件已保存", { href: "/leads", hrefLabel: "打开线索页" });
     }
     case "rescan_mail_leads":
       return out(await rescanMailLeadsAction(Number(p.days) || 14), "已按规则补扫邮件", { href: "/leads", hrefLabel: "查看线索" });
@@ -279,7 +283,7 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
       return out(await deleteOrderAction(p.orderId), "订单已删除");
     case "record_payment":
       return out(
-        await addPaymentAction({}, form(p, ["orderId", "amount", "fee", "receivedAt", "method", "payer", "fileId", "remark"])),
+        await addPaymentAction({}, form(p, ["orderId", "amount", "fee", "feeAbsorbed", "receivedAt", "method", "payer", "fileId", "remark"])),
         "已登记回款",
         { href: `/orders/${p.orderId}`, hrefLabel: "打开订单" },
       );
@@ -357,6 +361,8 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
             "grossWeight",
             "netWeight",
             "imageUrl",
+            "images",
+            "videoUrl",
             "status",
             "remark",
           ]),
@@ -372,7 +378,7 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
       return out(await setMailDoneAction(p.mailId, p.done !== "false"), p.done !== "false" ? "邮件已标为已处理" : "已恢复未处理");
     case "reply_social_thread":
       return out(await sendSocialReplyAction(p.threadId, p.text, p.translate === "true"), "社媒回复已排队发送", {
-        href: `/inbox?thread=${p.threadId}`,
+        href: `/inbox?t=${p.threadId}`,
         hrefLabel: "查看对话",
       });
     case "review_approval":
@@ -400,7 +406,7 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
     case "delete_file":
       return out(await deleteFileAction(p.fileId), "文件已删除");
     case "save_attachment": {
-      const r = await saveAttachmentAction({ customerId: p.customerId, waMessageId: p.waMessageId, mailId: p.mailId, attId: p.attId, category: p.category });
+      const r = await saveAttachmentAction({ customerId: p.customerId, waMessageId: p.waMessageId, mailId: p.mailId, attId: p.attId, category: p.category, note: p.note });
       return out(r, "已存到客户资料", r.ok ? { href: `/customers/${p.customerId}`, hrefLabel: "打开客户" } : {});
     }
     case "send_file_whatsapp": {

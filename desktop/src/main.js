@@ -63,9 +63,10 @@ const runner = new Runner({
     status.state = state;
     status.detail = detail || "";
     if (state === "unauthorized") {
+      // 设备被管理员移除时立即停止所有后台运行器并清掉旧令牌，不再静默自动重配绕过撤销
       clearToken();
+      wechatBridge.stop();
       pairedThisSession = false;
-      void pair();
     }
     refreshTray();
   },
@@ -167,6 +168,10 @@ function pair() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json();
       const firstTime = saved.deviceId !== d.deviceId;
+      // 同一台电脑切换了不同的 CRM 用户账号时，清理上一位用户的本地微信密钥与解密缓存
+      if (saved.userId && d.user?.id && saved.userId !== d.user.id) {
+        wechatBridge.resetLocalState();
+      }
       saveDevice({ deviceId: d.deviceId, token: d.token, userId: d.user?.id ?? null });
       // fetch 的 Set-Cookie 不一定落进会话，自己再写一遍
       await ses.cookies.set({

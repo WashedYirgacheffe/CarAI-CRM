@@ -1,4 +1,5 @@
 import { can, getCurrentUser } from "@/server/auth";
+import { getCustomerForUser } from "@/server/customers";
 import { canUseTradeDocs } from "@/server/trade-docs";
 import { saveFile } from "@/server/files";
 import { officeAvailable, officeToPdf } from "@/server/office";
@@ -54,14 +55,29 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as { key?: string; name?: string; customerId?: string | null } | null;
   const g = await guard(body?.key ?? null);
   if ("error" in g) return g.error;
+  if (g.user.apiToken?.readonly) return Response.json({ error: "只读令牌无权归档文件" }, { status: 403 });
+  const rawCustId = typeof body?.customerId === "string" ? body.customerId.trim() : "";
+  if (!rawCustId) {
+    return Response.json({ error: "请先选择要归档的目标客户" }, { status: 400 });
+  }
+  const found = await getCustomerForUser(g.user, rawCustId);
+  if (!found) return Response.json({ error: "目标客户不存在或无权访问" }, { status: 404 });
+  if (!found.access.edit) return Response.json({ error: "没有编辑该客户的权限，无法归档到其客户文件" }, { status: 403 });
+
   const format = body!.key!.endsWith(".docx") ? "docx" : "xlsx";
   const name = cleanName(body?.name ?? null, `已填写.${format}`);
-  const file = await saveFile(g.user, {
-    customerId: typeof body?.customerId === "string" && body.customerId ? body.customerId : null,
-    name,
-    mime: MIME[format],
-    buffer: await getObject(body!.key!),
-    source: "doc-fill",
-  });
-  return Response.json({ ok: true, id: file.id, fileName: file.name });
+  try {
+    const buffer = await getObject(body!.key!);
+    const file = await saveFile(g.user, {
+      customerId: found.customer.id,
+      name,
+      mime: MIME[format],
+      buffer,
+      source: "doc-fill",
+    });
+    return Response.json({ ok: true, id: file.id, fileName: file.name });
+  } catch (e) {
+    console.error("[doc-fill:archive]", e);
+    return Response.json({ error: "归档失败，文件可能已失效，请重新生成" }, { status: 404 });
+  }
 }

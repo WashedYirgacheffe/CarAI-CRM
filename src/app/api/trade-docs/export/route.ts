@@ -1,4 +1,5 @@
 import { getCurrentUser } from "@/server/auth";
+import { getCustomerForUser } from "@/server/customers";
 import { exportByCustomTemplate } from "@/server/doc-templates";
 import { saveFile } from "@/server/files";
 import { canUseTradeDocs } from "@/server/trade-docs";
@@ -10,6 +11,7 @@ export const maxDuration = 120;
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "请先登录" }, { status: 401 });
+  if (user.apiToken?.readonly) return Response.json({ error: "只读令牌无权执行此操作" }, { status: 403 });
   if (!canUseTradeDocs(user)) return Response.json({ error: "没有权限" }, { status: 403 });
 
   const body = (await request.json().catch(() => null)) as {
@@ -34,8 +36,17 @@ export async function POST(request: Request) {
     const fileName = `${baseName}.${res.ext}`;
 
     if (body?.archiveOnly) {
+      let targetCustomerId: string | null = null;
+      if (typeof body.archiveCustomerId === "string" && body.archiveCustomerId.trim()) {
+        const found = await getCustomerForUser(user, body.archiveCustomerId.trim());
+        if (!found) return Response.json({ error: "目标客户不存在或无权访问" }, { status: 404 });
+        if (!found.access.edit) return Response.json({ error: "没有编辑该客户的权限，无法归档到其客户文件" }, { status: 403 });
+        targetCustomerId = found.customer.id;
+      } else {
+        return Response.json({ error: "请先选择要归档的目标客户" }, { status: 400 });
+      }
       const saved = await saveFile(user, {
-        customerId: body.archiveCustomerId || null,
+        customerId: targetCustomerId,
         name: fileName,
         mime: res.mime,
         buffer: res.buf,
@@ -54,6 +65,7 @@ export async function POST(request: Request) {
       },
     });
   } catch (e) {
-    return Response.json({ error: e instanceof Error ? e.message : "导出失败" }, { status: 400 });
+    console.error("[trade-docs:export]", e);
+    return Response.json({ error: e instanceof Error && !e.message.includes("prisma") ? e.message : "导出失败" }, { status: 400 });
   }
 }

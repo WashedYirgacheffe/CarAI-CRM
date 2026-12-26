@@ -27,7 +27,7 @@ import { EntityAvatar } from "@/components/crm/entity-avatar";
 import { AvatarUpload } from "@/components/crm/avatar-upload";
 import { burstFrom, CardSky } from "@/components/agentes/sky";
 import { executeAiAction } from "@/lib/ai-action-client";
-import { CUSTOMER_GRADES, GRADE_META, countryName } from "@/lib/crm";
+import { CUSTOMER_GRADES, GRADE_META, countryName, matchCountryCode } from "@/lib/crm";
 import { LEAD_INTENT_OPTIONS, splitRuleTokens, type LeadIntakeRules } from "@/lib/lead-rules";
 import type { RichCard } from "@/lib/ai-cards";
 import { cn } from "@/lib/utils";
@@ -478,17 +478,19 @@ function BatchPreviewCard({
   onNavigate?: () => void;
 }) {
   const [checked, setChecked] = useState<Set<string>>(() => new Set(card.items.filter((i) => i.selected !== false).map((i) => i.id)));
-  const [edits, setEdits] = useState<Record<string, Record<string, string>>>(() =>
-    Object.fromEntries(
+  const [edits, setEdits] = useState<Record<string, Record<string, string>>>(() => {
+    const nameKey = card.entity === "lead" ? "companyName" : "name";
+    return Object.fromEntries(
       card.items.map((i) => [
         i.id,
         {
           ...i.params,
+          ...(!i.params[nameKey] && i.title ? { [nameKey]: i.title } : {}),
           ...(i.recommendedGrade && !i.params.grade ? { grade: i.recommendedGrade } : {}),
         },
       ]),
-    ),
-  );
+    );
+  });
   const [statuses, setStatuses] = useState<Record<string, RowStatus>>({});
   const [runningAll, setRunningAll] = useState(false);
 
@@ -502,11 +504,19 @@ function BatchPreviewCard({
     if (!selectedIds.length || runningAll) return;
     setRunningAll(true);
     const actionKind = card.entity === "lead" ? "create_lead" : "create_customer";
+    const nameKey = card.entity === "lead" ? "companyName" : "name";
     let okCount = 0;
     for (const id of selectedIds) {
       setStatuses((s) => ({ ...s, [id]: { state: "running" } }));
       try {
-        const params = edits[id] ?? {};
+        const item = card.items.find((x) => x.id === id);
+        const rawParams = edits[id] ?? {};
+        const normCountry = rawParams.country ? (matchCountryCode(rawParams.country) ?? rawParams.country) : rawParams.country;
+        const params: Record<string, string> = {
+          ...rawParams,
+          ...(rawParams[nameKey]?.trim() ? {} : item?.title ? { [nameKey]: item.title } : {}),
+          ...(normCountry ? { country: normCountry } : {}),
+        };
         const r = await executeAiAction(actionKind, params);
         setStatuses((s) => ({
           ...s,
@@ -984,13 +994,18 @@ function LeadRulesConfigCard({ card }: { card: Extract<RichCard, { kind: "lead_r
 
   async function save(el?: HTMLElement) {
     setSaving(true);
-    const payload: LeadIntakeRules = {
-      ...rules,
+    // 仅提交本卡片可视化编辑的字段，交由服务端与现有规则合并，避免清空未展示的高级字段（指定邮箱/国家/去重天数/固定负责人等）
+    const patch: Partial<LeadIntakeRules> = {
+      mailEnabled: rules.mailEnabled,
+      formEnabled: rules.formEnabled,
+      excludeFreeMail: rules.excludeFreeMail,
+      mailIntents: rules.mailIntents,
+      defaultOwnerMode: rules.defaultOwnerMode,
       includeKeywords: splitRuleTokens(incText),
       excludeKeywords: splitRuleTokens(excText),
       excludeDomains: splitRuleTokens(domText, true).map((d) => d.replace(/^@/, "")),
     };
-    const r = await executeAiAction("update_lead_intake_rules", { rules: JSON.stringify(payload) });
+    const r = await executeAiAction("update_lead_intake_rules", { rules: JSON.stringify(patch) });
     setSaving(false);
     if (r.ok) {
       setDone(true);

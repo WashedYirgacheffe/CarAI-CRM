@@ -10,6 +10,9 @@ import { isAiActionKind } from "@/lib/ai-actions";
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ ok: false, message: "登录已过期，请刷新页面重新登录" }, { status: 401 });
+  if (user.apiToken) {
+    return Response.json({ ok: false, message: "开放访问令牌请通过 /api/v1/action 调用并完成安全校验" }, { status: 403 });
+  }
 
   const body = (await request.json().catch(() => null)) as { kind?: unknown; params?: unknown } | null;
   if (!body || !isAiActionKind(body.kind)) {

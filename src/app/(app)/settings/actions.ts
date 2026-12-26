@@ -7,6 +7,8 @@ import {
   can,
   hashPassword,
   requireUser,
+  revokeOtherSessions,
+  revokeUserApiTokens,
   revokeUserSessions,
   verifyPassword,
   type CurrentUser,
@@ -31,10 +33,19 @@ function denied(x: CurrentUser | ActionState): x is ActionState {
 
 // ---------- 企业信息 ----------
 
+const isValidTimeZone = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const companySchema = z.object({
   name: z.string().trim().min(2, "企业名称至少 2 个字").max(100),
   defaultCurrency: z.enum(["USD", "EUR", "CNY", "GBP", "JPY", "AUD", "CAD", "HKD"]),
-  timezone: z.string().min(1),
+  timezone: z.string().trim().min(1).refine(isValidTimeZone, "请选择有效的时区"),
   customerNameTemplate: z
     .string()
     .trim()
@@ -160,6 +171,13 @@ export async function saveMemberAction(
   if (!dept) return { ok: false, fieldErrors: { departmentId: ["部门不存在"] } };
   if (!role) return { ok: false, fieldErrors: { roleId: ["角色不存在"] } };
 
+  // 防越权提权：非主账号不能分配权限或数据范围高于自己的角色
+  const scopeRank: Record<string, number> = { SELF: 1, DEPARTMENT: 2, ALL: 3 };
+  const actorPerms = new Set<string>(user.permissions);
+  const roleExceedsActor = (r: { dataScope: string; permissions: string[] }) =>
+    (scopeRank[r.dataScope] ?? 0) > (scopeRank[user.dataScope] ?? 0) ||
+    r.permissions.some((p) => !actorPerms.has(p));
+
   const emailOwner = await prisma.user.findUnique({ where: { email } });
   if (emailOwner && emailOwner.id !== id) {
     return { ok: false, fieldErrors: { email: ["该邮箱已被使用"] } };
@@ -167,10 +185,21 @@ export async function saveMemberAction(
 
   let savedId = id ?? "";
   if (id) {
-    const target = await db.user.findFirst({ where: { id } });
+    const target = await db.user.findFirst({ where: { id }, include: { role: { select: { dataScope: true, permissions: true } } } });
     if (!target) return { ok: false, message: "成员不存在" };
+    if (target.isOwner && !user.isOwner) {
+      return { ok: false, message: "只有主账号本人可以修改主账号信息或重置密码" };
+    }
     if (target.isOwner && target.roleId !== roleId) {
       return { ok: false, fieldErrors: { roleId: ["主账号的角色不能修改"] } };
+    }
+    if (!user.isOwner) {
+      if (roleExceedsActor(target.role)) {
+        return { ok: false, message: "不能编辑权限或数据范围高于自己的成员" };
+      }
+      if (target.roleId !== roleId && roleExceedsActor(role)) {
+        return { ok: false, fieldErrors: { roleId: ["不能分配权限或数据范围高于自己的角色"] } };
+      }
     }
     const data: Record<string, unknown> = { name, email, phone: phone || null, departmentId, roleId };
     if (fd.has("avatarUrl")) data.avatarUrl = safeAvatar;
@@ -179,7 +208,9 @@ export async function saveMemberAction(
       data.passwordHash = await hashPassword(password);
     }
     await db.user.updateMany({ where: { id }, data });
-    if (password) await revokeUserSessions(id);
+    if (password) {
+      await Promise.all([revokeUserSessions(id), revokeUserApiTokens(id)]);
+    }
     const changes = [
       target.name !== name && `姓名 ${target.name} → ${name}`,
       target.email !== email && `邮箱 ${target.email} → ${email}`,
@@ -195,6 +226,9 @@ export async function saveMemberAction(
       summary: `修改了成员 ${name}${changes.length ? `：${changes.join("，")}` : ""}`,
     });
   } else {
+    if (!user.isOwner && roleExceedsActor(role)) {
+      return { ok: false, fieldErrors: { roleId: ["不能为新成员分配权限或数据范围高于自己的角色"] } };
+    }
     if (!password || password.length < 8) {
       return { ok: false, fieldErrors: { password: ["初始密码至少 8 位"] } };
     }
@@ -238,7 +272,9 @@ export async function setMemberStatusAction(id: string, active: boolean): Promis
   if (target.isOwner) return { ok: false, message: "主账号不能停用" };
   if (target.id === user.id) return { ok: false, message: "不能停用自己" };
   await db.user.updateMany({ where: { id }, data: { status: active ? "ACTIVE" : "DISABLED" } });
-  if (!active) await revokeUserSessions(id);
+  if (!active) {
+    await Promise.all([revokeUserSessions(id), revokeUserApiTokens(id)]);
+  }
   await audit(user, { action: "status", entity: "member", entityId: id, entityName: target.name, summary: `${active ? "启用" : "停用"}了成员 ${target.name}` });
   revalidatePath("/settings/members");
   return { ok: true, message: active ? "已启用" : "已停用，该成员已被强制下线" };
@@ -367,5 +403,6 @@ export async function changePasswordAction(_p: ActionState, fd: FormData): Promi
     where: { id: user.id },
     data: { passwordHash: await hashPassword(parsed.data.next) },
   });
-  return { ok: true, message: "密码已修改" };
+  await revokeOtherSessions(user.id);
+  return { ok: true, message: "密码已修改，其他设备登录会话已自动下线" };
 }

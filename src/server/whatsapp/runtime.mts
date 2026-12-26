@@ -156,10 +156,12 @@ async function start(accountId: string) {
         const code = (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
         log(accountId, "closed", code);
         if (code === B.DisconnectReason.loggedOut) {
+          retryAt.delete(accountId);
+          failures.delete(accountId);
           await rm(authDir(accountId), { recursive: true, force: true });
           await prisma.waAccount.update({
             where: { id: accountId },
-            data: { status: "DISCONNECTED", enabled: false, qr: null, pairCode: null, phone: null, lastError: "已在手机上退出登录，请重新登录", syncStatus: null, syncProgress: null, syncMessages: 0, syncStartedAt: null, syncDoneAt: null, avatarKey: null, avatarAt: null },
+            data: { status: "DISCONNECTED", enabled: false, qr: null, pairCode: null, phone: null, name: null, lastError: "已在手机上退出登录，请重新登录", syncStatus: null, syncProgress: null, syncMessages: 0, syncStartedAt: null, syncDoneAt: null, avatarKey: null, avatarAt: null },
           });
           return;
         }
@@ -439,7 +441,7 @@ async function storeIncoming(sock: WASocket, accountId: string, msg: WAMessage, 
     where: { id: chat.id },
     data: {
       ...(newer ? { lastMessageAt: ts, lastText: c.body.slice(0, 200), lastFromMe: fromMe } : {}),
-      ...(!fromMe && live ? { unread: { increment: 1 } } : {}),
+      ...(!fromMe && live ? { unread: { increment: 1 }, archived: false } : {}),
       ...(!chat.name && (savedName || (!fromMe && msg.pushName)) ? { name: savedName || msg.pushName } : {}),
       ...(phone && !chat.phone ? { phone } : {}),
     },
@@ -478,12 +480,16 @@ async function outgoingContent(m: { type: string; body: string; mediaKey: string
 }
 
 async function sendQueued() {
-  const queued = await prisma.waMessage.findMany({
-    where: { status: "QUEUED", accountId: { in: [...sessions.keys()] } },
-    orderBy: { createdAt: "asc" },
-    take: 20,
-    include: { chat: true, account: { select: { userId: true } } },
-  });
+  // 仅从真正已连通 (open=true) 的会话中拉取待发消息，防止断连账号队头阻塞其他租户/员工
+  const openIds = [...sessions.entries()].filter(([, s]) => s.open).map(([id]) => id);
+  const queued = openIds.length
+    ? await prisma.waMessage.findMany({
+        where: { status: "QUEUED", accountId: { in: openIds } },
+        orderBy: { createdAt: "asc" },
+        take: 20,
+        include: { chat: true, account: { select: { userId: true } } },
+      })
+    : [];
   for (const m of queued) {
     const s = sessions.get(m.accountId);
     if (!s?.open) continue;
@@ -513,10 +519,12 @@ async function sendQueued() {
 /** 对账一次：按数据库里的期望状态启动 / 停止会话，并发送待发消息 */
 export async function reconcileWhatsapp() {
   await loadBaileys();
-  const accounts = await prisma.waAccount.findMany();
+  const accounts = await prisma.waAccount.findMany({ include: { user: { select: { status: true } } } });
   for (const a of accounts) {
     const s = sessions.get(a.id);
     if (a.logoutRequested) {
+      retryAt.delete(a.id);
+      failures.delete(a.id);
       if (s) {
         await s.sock.logout().catch(() => {});
         s.sock.end(undefined);
@@ -529,7 +537,8 @@ export async function reconcileWhatsapp() {
       });
       continue;
     }
-    if (a.enabled && !s) {
+    const activeEnabled = a.enabled && a.user.status === "ACTIVE";
+    if (activeEnabled && !s) {
       if ((retryAt.get(a.id) ?? 0) > Date.now()) continue;
       retryAt.delete(a.id);
       log(a.id, "starting");
@@ -538,12 +547,18 @@ export async function reconcileWhatsapp() {
         retryAt.set(a.id, Date.now() + 30_000);
         await prisma.waAccount.update({ where: { id: a.id }, data: { lastError: `启动失败：${(e as Error).message}` } });
       });
-    } else if (!a.enabled && s) {
+    } else if (!activeEnabled && s) {
+      retryAt.delete(a.id);
+      failures.delete(a.id);
       s.sock.end(undefined);
       sessions.delete(a.id);
       await prisma.waAccount.update({ where: { id: a.id }, data: { status: "DISCONNECTED", qr: null, pairCode: null } });
-    } else if (!a.enabled && a.status !== "DISCONNECTED") {
-      await prisma.waAccount.update({ where: { id: a.id }, data: { status: "DISCONNECTED", qr: null, pairCode: null } });
+    } else if (!activeEnabled) {
+      retryAt.delete(a.id);
+      failures.delete(a.id);
+      if (a.status !== "DISCONNECTED") {
+        await prisma.waAccount.update({ where: { id: a.id }, data: { status: "DISCONNECTED", qr: null, pairCode: null } });
+      }
     }
   }
   // 账号被删掉了

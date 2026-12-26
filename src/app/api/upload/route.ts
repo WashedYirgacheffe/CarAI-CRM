@@ -13,9 +13,18 @@ import { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, detectMediaUpload } from "@/server/up
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "请先登录" }, { status: 401 });
+  if (user.apiToken?.readonly) return Response.json({ error: "只读令牌禁止上传文件" }, { status: 403 });
 
   const fileName = request.headers.get("x-file-name");
-  const detected = detectMediaUpload(request.headers.get("content-type"), fileName ? decodeURIComponent(fileName) : null);
+  let decodedName: string | null = null;
+  if (fileName) {
+    try {
+      decodedName = decodeURIComponent(fileName);
+    } catch {
+      decodedName = fileName;
+    }
+  }
+  const detected = detectMediaUpload(request.headers.get("content-type"), decodedName);
   if (!detected) {
     return Response.json(
       { error: "不支持的文件格式（图片支持 JPG/PNG/WebP/GIF/AVIF/BMP/TIFF/HEIC/ICO，视频支持 MP4/WebM/MOV/M4V/MKV）" },

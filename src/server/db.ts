@@ -35,6 +35,8 @@ const TENANT_MODELS = new Set<string>([
   "BioPage",
   "MatrixProxy",
   "MatrixAccount",
+  "MatrixDevice",
+  "MatrixUsage",
   "MatrixJob",
   "MatrixEvent",
   "SocialThread",

@@ -8,6 +8,7 @@ import { revalidatePath } from "next/cache";
 import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser, type CurrentUser } from "@/server/auth";
 import { getCustomerForUser, logActivity } from "@/server/customers";
+import { docInScope } from "@/server/documents";
 import { digitsOf } from "@/server/whatsapp/match";
 import type { ActionState } from "@/lib/action";
 import { aiConfigured, aiJson, clip } from "@/server/ai";
@@ -44,7 +45,7 @@ export async function connectWhatsappAction(phone?: string): Promise<ActionState
     pairPhone = phone.replace(/\D/g, "").replace(/^00/, "");
     if (pairPhone.length < 8 || pairPhone.length > 15) return denied("请输入带国家码的完整手机号，例如 8613800138000");
   }
-  const data = { enabled: true, status: "CONNECTING" as const, lastError: null, qr: null, pairCode: null, pairPhone };
+  const data = { enabled: true, logoutRequested: false, status: "CONNECTING" as const, lastError: null, qr: null, pairCode: null, pairPhone };
   await prisma.waAccount.upsert({
     where: { userId: user.id },
     create: { tenantId: user.tenantId, userId: user.id, ...data },
@@ -456,8 +457,8 @@ export async function sendProductAction(chatId: string, productId: string, withP
   if (!user) return denied();
   const chat = await ownChat(user, chatId);
   if (!chat) return denied("会话不存在");
-  const p = await tenantDb(user.tenantId).product.findFirst({ where: { id: productId } });
-  if (!p) return denied("商品不存在");
+  const p = await tenantDb(user.tenantId).product.findFirst({ where: { id: productId, status: "ACTIVE" } });
+  if (!p) return denied("商品不存在或已停售");
   const lines = [
     `*${p.nameEn || p.name}*`,
     p.model && `Model: ${p.model}`,
@@ -481,10 +482,16 @@ export async function sendProductAction(chatId: string, productId: string, withP
 export async function sendQuotationAction(chatId: string, quotationId: string): Promise<ActionState> {
   const user = await waUser();
   if (!user) return denied();
+  if (!can(user, "quotation.view")) return denied("没有查看报价单的权限");
   const chat = await ownChat(user, chatId);
   if (!chat) return denied("会话不存在");
   const q = await tenantDb(user.tenantId).quotation.findFirst({ where: { id: quotationId } });
-  if (!q || (chat.customerId && q.customerId !== chat.customerId)) return denied("报价单不存在");
+  if (!q || !(await docInScope(user, q.ownerId))) return denied("报价单不存在或无权访问");
+  if (chat.customerId && q.customerId !== chat.customerId) return denied("报价单不属于该会话关联的客户");
+  if (!chat.customerId) {
+    const cust = await getCustomerForUser(user, q.customerId);
+    if (!cust?.access.view) return denied("无权发送该客户的报价单");
+  }
   if (q.approval === "PENDING") return denied("报价单还在审批中，审批通过后才能发给客户");
   if (q.approval === "REJECTED") return denied("报价单审批被驳回，修改后重新提交审批");
   const greet = chat.name && !/^\+?\d+$/.test(chat.name) ? `Hi ${chat.name.split(/\s+/)[0]},` : "Hi,";

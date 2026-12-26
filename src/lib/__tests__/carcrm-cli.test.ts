@@ -83,6 +83,16 @@ describe("cli-confirm HMAC 二次确认机制", () => {
     const badPrefix = verifyConfirmToken("not_a_token", { userId: "u_1", kind: "delete_customer", params }, { secret: TEST_SECRET, now });
     assert.equal(badPrefix.ok, false);
   });
+
+  it("consume=true 模式下 confirmToken 严格一次性防重放", () => {
+    const now = 1_700_000_123_000;
+    const params = { customerId: "cust_once" };
+    const token = issueConfirmToken({ userId: "u_replay", kind: "delete_customer", params }, { secret: TEST_SECRET, now });
+    const first = verifyConfirmToken(token, { userId: "u_replay", kind: "delete_customer", params }, { secret: TEST_SECRET, now, consume: true });
+    assert.deepEqual(first, { ok: true });
+    const second = verifyConfirmToken(token, { userId: "u_replay", kind: "delete_customer", params }, { secret: TEST_SECRET, now: now + 1000, consume: true });
+    assert.equal(second.ok, false);
+  });
 });
 
 describe("carcrm SKILL.md 与基础 URL 解析", () => {
@@ -106,9 +116,28 @@ describe("carcrm SKILL.md 与基础 URL 解析", () => {
 
       const h2 = new Headers({ host: "127.0.0.1:3000" });
       assert.equal(resolveCliBaseUrl({ headers: h2 }), "https://127.0.0.1:3000");
+
+      // 非法 Host / Shell 命令注入 payload 必须被过滤回退到默认域名
+      const injected = new Headers({
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": 'evil.com"; rm -rf / #',
+      });
+      assert.equal(resolveCliBaseUrl({ headers: injected }), "https://crm.caraicrm.com");
+      const injectedProto = new Headers({
+        "x-forwarded-proto": "javascript",
+        "x-forwarded-host": "crm.example.com",
+      });
+      assert.equal(resolveCliBaseUrl({ headers: injectedProto }), "https://crm.example.com");
     } finally {
       if (prev !== undefined) process.env.APP_URL = prev;
     }
+  });
+
+  it("formatDataScopeLabel 正确识别 DEPARTMENT 枚举", () => {
+    assert.equal(formatDataScopeLabel("DEPARTMENT"), "本部门及下级数据");
+    assert.equal(formatDataScopeLabel("ALL"), "全公司数据");
+    assert.equal(formatDataScopeLabel("SELF"), "仅本人数据");
+    assert.ok(formatTokenPolicyLabel({ readonly: true, allowOutward: false, allowDelete: false }).includes("只读"));
   });
 
   it("buildCarcrmAgentPrompt 生成包含安装、登录、技能、角色与二次确认红线的一句话提示词", () => {

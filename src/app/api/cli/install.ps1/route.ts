@@ -67,7 +67,7 @@ Write-Host "  3. 安装 Agent 技能（WorkBuddy / Claude Code / Codex）：carc
     status: 200,
     headers: {
       "content-type": "text/plain; charset=utf-8",
-      "cache-control": "public, max-age=60",
+      "cache-control": "private, no-store",
     },
   });
 }

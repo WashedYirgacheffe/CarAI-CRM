@@ -4,7 +4,7 @@ import { fileForUser } from "@/server/files";
 import { prisma, tenantDb } from "@/server/db";
 import { can, type CurrentUser } from "@/server/auth";
 import { getCustomerForUser } from "@/server/customers";
-import { getRates } from "@/server/documents";
+import { docInScope, getRates } from "@/server/documents";
 import { inScope } from "@/server/scope";
 import { CURRENCIES, FOLLOW_METHODS, formatDateTime, parseLocalInput } from "@/lib/crm";
 import { TRADE_TERMS, computeTotals, convertPrice, dateInput, formatAmount, round4 } from "@/lib/docs";
@@ -155,10 +155,15 @@ export async function prepareAction(user: CurrentUser, kind: AiActionKind, p: P)
       };
     }
     case "send_quotation": {
+      if (!can(user, "quotation.view")) return "用户没有查看报价单的权限";
       const chat = await ownChat(user, str(p.chatId));
       if (!chat) return "chatId 无效（必须是用户自己的 WhatsApp 会话）";
       const q = await db.quotation.findFirst({ where: { id: str(p.quotationId) } });
-      if (!q || (chat.customerId && q.customerId !== chat.customerId)) return "quotationId 无效，或报价单不属于这个会话的客户";
+      if (!q || !(await docInScope(user, q.ownerId))) return "quotationId 无效或无权访问该报价单";
+      if (chat.customerId && q.customerId !== chat.customerId) return "quotationId 无效，报价单不属于这个会话的客户";
+      if (!chat.customerId && !(await getCustomerForUser(user, q.customerId))?.access.view) {
+        return "无权发送该客户的报价单";
+      }
       if (q.approval === "PENDING" || q.approval === "REJECTED") return "报价单在审批中或被驳回，不能发送";
       return {
         kind,
@@ -176,8 +181,8 @@ export async function prepareAction(user: CurrentUser, kind: AiActionKind, p: P)
     case "send_product": {
       const chat = await ownChat(user, str(p.chatId));
       if (!chat) return "chatId 无效（必须是用户自己的 WhatsApp 会话）";
-      const prod = await db.product.findFirst({ where: { id: str(p.productId) } });
-      if (!prod) return "productId 无效（先用 search_products）";
+      const prod = await db.product.findFirst({ where: { id: str(p.productId), status: "ACTIVE" } });
+      if (!prod) return "productId 无效或产品已停售（先用 search_products）";
       const withPrice = p.withPrice === true || p.withPrice === "true";
       return {
         kind,

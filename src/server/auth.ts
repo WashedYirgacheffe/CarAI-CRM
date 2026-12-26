@@ -73,6 +73,23 @@ export async function revokeUserSessions(userId: string) {
   await prisma.session.deleteMany({ where: { userId } });
 }
 
+/** 让某个账号除当前会话外的其他会话失效（自助修改密码时用） */
+export async function revokeOtherSessions(userId: string) {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const currentHash = token ? hashToken(token) : null;
+  await prisma.session.deleteMany({
+    where: { userId, ...(currentHash ? { id: { not: currentHash } } : {}) },
+  });
+}
+
+/** 吊销某个账号名下所有未吊销的 CLI / 开放 API 令牌 */
+export async function revokeUserApiTokens(userId: string) {
+  await prisma.apiToken.updateMany({
+    where: { userId, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+}
+
 // ---------- 当前用户 ----------
 
 export type CurrentUser = {

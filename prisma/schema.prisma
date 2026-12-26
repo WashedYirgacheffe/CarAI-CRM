@@ -220,6 +220,8 @@ model ApiToken {
   prefix       String
   /// 允许的权限点子集；空数组 = 继承该用户的全部权限
   scopes       String[]  @default([])
+  /// 是否为只读令牌（禁止一切写库、外发、删除与上传）
+  readonly     Boolean   @default(false)
   /// 是否允许对外发送（发邮件 / WhatsApp / 社媒回复 / 启动群发）；开启后仍强制二次确认
   allowOutward Boolean   @default(true)
   /// 是否允许删除操作（删客户 / 订单 / 线索等）；开启后仍强制二次确认
@@ -935,8 +937,10 @@ model OrderPayment {
   /// 回款单号，如 RC20261117-001
   no          String?
   amount      Decimal  @db.Decimal(14, 2)
-  /// 银行手续费 / 中转行扣费（订单币种），不计入已收
+  /// 银行手续费 / 中转行扣费（订单币种）
   fee         Decimal? @db.Decimal(14, 2)
+  /// 银行扣费是否由我方承担/核销（勾选后计入已核销金额，自动抵减应收，不再催款）
+  feeAbsorbed Boolean  @default(false)
   /// 付款方（和买方不一致时填，如代付公司）
   payer       String?
   receivedAt  DateTime
@@ -1046,6 +1050,8 @@ model MailMessage {
   /// high / medium / low
   aiPriority   String?
   aiAnalyzedAt DateTime?
+  /// 是否为自动/群发/休假自动回复邮件（List-Unsubscribe / Auto-Submitted / Precedence: bulk 等）
+  isAutomated  Boolean    @default(false)
   /// 待办里标为「已处理」（不用回复）
   doneAt       DateTime?
   // ── 追踪（只有从系统发出的邮件有） ──

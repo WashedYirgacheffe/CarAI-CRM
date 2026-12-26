@@ -2,7 +2,7 @@ import "server-only";
 import { can, getCurrentUser, type CurrentUser } from "@/server/auth";
 import { checkApiRateLimit } from "@/server/api-tokens";
 import { prisma, tenantDb } from "@/server/db";
-import { findDuplicates } from "@/server/customers";
+import { findDuplicates, getCustomerForUser } from "@/server/customers";
 import { scopeOwnerIds } from "@/server/scope";
 import { MetricError, queryMetric, teamSummary } from "@/server/metrics";
 import { isDim, isMetric, isRange } from "@/lib/metrics";
@@ -380,8 +380,69 @@ export async function runV1Action(
   rawParams: P = {},
   opts: { dryRun?: boolean; confirmToken?: string } = {},
 ): Promise<Response> {
+  // 只读令牌禁止一切写入、删除、外发操作（含 EXTRA_ACTIONS）
+  if (user.apiToken?.readonly) {
+    return jsonErr("当前为只读访问令牌，禁止执行任何写入、删除或外发操作", 403, { readonly: true });
+  }
+
   // 额外写能力：记忆与 AI 穿透
   if (EXTRA_ACTIONS.has(kind)) {
+    const extraParams: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawParams)) {
+      if (v != null) extraParams[k] = typeof v === "string" ? v : String(v);
+    }
+    const isExtraDelete = kind === "memory_forget";
+    if (isExtraDelete && user.apiToken && !user.apiToken.allowDelete) {
+      return jsonErr("当前访问令牌未开启「删除数据」权限，请在 CRM 设置 → CLI 与外部 Agent 接入中开启后再试", 403, { risk: "danger" });
+    }
+    if (opts.dryRun) {
+      const confirmToken = issueConfirmToken({ userId: user.id, kind, params: extraParams });
+      return jsonOk({
+        ok: true,
+        dryRun: true,
+        action: kind,
+        risk: isExtraDelete ? "danger" : "normal",
+        needsConfirmation: isExtraDelete,
+        preview: { title: kind, fields: Object.entries(extraParams).map(([label, value]) => ({ label, value })), params: extraParams },
+        confirmToken,
+        expiresInSeconds: 300,
+      });
+    }
+    if (isExtraDelete) {
+      if (!opts.confirmToken) {
+        const confirmToken = issueConfirmToken({ userId: user.id, kind, params: extraParams });
+        return jsonOk(
+          {
+            ok: false,
+            needsConfirmation: true,
+            action: kind,
+            risk: "danger",
+            message: "删除记忆需要二次确认，请向用户确认后携带 confirmToken 重新提交。",
+            preview: { title: "删除 AI 记忆", fields: [{ label: "记忆 ID", value: extraParams.id ?? "" }], params: extraParams },
+            confirmToken,
+            expiresInSeconds: 300,
+          },
+          409,
+        );
+      }
+      const verified = verifyConfirmToken(opts.confirmToken, { userId: user.id, kind, params: extraParams }, { consume: true });
+      if (!verified.ok) {
+        const freshToken = issueConfirmToken({ userId: user.id, kind, params: extraParams });
+        return jsonOk(
+          {
+            ok: false,
+            needsConfirmation: true,
+            action: kind,
+            risk: "danger",
+            message: verified.reason,
+            preview: { title: "删除 AI 记忆", fields: [{ label: "记忆 ID", value: extraParams.id ?? "" }], params: extraParams },
+            confirmToken: freshToken,
+            expiresInSeconds: 300,
+          },
+          409,
+        );
+      }
+    }
     try {
       const memCtx = { user, outside: false, userText: str(rawParams.title ?? rawParams.content, 500) };
       if (kind === "memory_add") {
@@ -410,14 +471,17 @@ export async function runV1Action(
       }
       if (kind === "research_company") {
         if (!can(user, "ai.use")) return jsonErr("没有使用 AI 穿透的权限", 403);
+        const cid = str(rawParams.customerId, 60) || null;
+        const custAccess = cid ? await getCustomerForUser(user, cid) : null;
+        if (cid && !custAccess) return jsonErr("客户不存在或无权访问", 404);
         const r = await startResearch({
           tenantId: user.tenantId,
           userId: user.id,
-          customerId: str(rawParams.customerId, 60) || null,
+          customerId: cid,
           query: str(rawParams.query, 200) || undefined,
         });
         if ("error" in r) return jsonErr(r.error, 400);
-        if (!r.reused) await runResearch(r.id, { website: str(rawParams.website, 300) });
+        if (!r.reused) await runResearch(r.id, { website: str(rawParams.website, 300), actor: user, canEditCustomer: custAccess?.access.edit ?? false });
         const row = await tenantDb(user.tenantId).aiResearch.findFirst({ where: { id: r.id } });
         return jsonOk({ ok: true, research: row ? researchBrief(row) : null });
       }
@@ -496,7 +560,7 @@ export async function runV1Action(
         409,
       );
     }
-    const verified = verifyConfirmToken(opts.confirmToken, { userId: user.id, kind, params: card.params });
+    const verified = verifyConfirmToken(opts.confirmToken, { userId: user.id, kind, params: card.params }, { consume: true });
     if (!verified.ok) {
       const freshToken = issueConfirmToken({ userId: user.id, kind, params: card.params });
       return jsonOk(

@@ -100,16 +100,24 @@ export function computeNextSchedule(params: {
 
 /**
  * 处于「未打开月度降频」的收件人突然打开了邮件时，把原本排在 30 天后的 nextAt 自动拉回正常高频间隔（如 7 天）。
+ * 若循环回到第 0 步（其 delayDays 通常为 0），使用 fallbackDelayDays 防止客户刚打开就立刻重发第 1 封。
  * 返回需要更新的新 nextAt；若无需拉前则返回 null。
  */
 export function computeAcceleratedNextAt(params: {
   lastSentAt: Date | null;
   currentNextAt: Date | null;
   nextStepDelayDays: number;
+  fallbackDelayDays?: number;
   now: Date;
 }): Date | null {
   if (!params.lastSentAt || !params.currentNextAt) return null;
-  const targetMs = params.lastSentAt.getTime() + Math.max(0, params.nextStepDelayDays) * DAY_MS;
+  const effectiveDelay =
+    params.nextStepDelayDays > 0
+      ? params.nextStepDelayDays
+      : params.fallbackDelayDays && params.fallbackDelayDays > 0
+        ? params.fallbackDelayDays
+        : Math.max(0, params.nextStepDelayDays);
+  const targetMs = params.lastSentAt.getTime() + effectiveDelay * DAY_MS;
   const acceleratedMs = Math.max(params.now.getTime(), targetMs);
   if (acceleratedMs + 60_000 < params.currentNextAt.getTime()) {
     return new Date(acceleratedMs);

@@ -17,33 +17,40 @@ import { reconcileWhatsapp, refreshWaAvatars, shutdownWhatsapp } from "@/server/
 
 const MAIL_EVERY = Number(process.env.MAIL_SYNC_MINUTES || 3) * 60_000;
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
+const inFlight = new Set<Promise<void>>();
+let stopping = false;
 
 function every(ms: number, name: string, fn: () => Promise<void>) {
   let running = false;
-  const tick = async () => {
-    if (running) return;
+  const tick = () => {
+    if (running || stopping) return;
     running = true;
-    try {
-      await fn();
-    } catch (e) {
-      log(`[${name}]`, "error", (e as Error).message);
-    } finally {
-      running = false;
-    }
+    const p = (async () => {
+      try {
+        await fn();
+      } catch (e) {
+        log(`[${name}]`, "error", (e as Error).message);
+      } finally {
+        running = false;
+      }
+    })();
+    inFlight.add(p);
+    void p.finally(() => inFlight.delete(p));
   };
-  void tick();
+  tick();
   return setInterval(tick, ms);
 }
 
 async function syncMail() {
   const now = Date.now();
   const accounts = await prisma.mailAccount.findMany({
-    where: { status: { not: "PAUSED" } },
+    where: { status: { not: "PAUSED" }, user: { status: "ACTIVE" } },
     select: { id: true, email: true, status: true, lastSyncAt: true },
   });
   // 连接失败的邮箱降频到 15 分钟一次
   const due = accounts.filter((a) => !a.lastSyncAt || now - a.lastSyncAt.getTime() >= (a.status === "ERROR" ? 15 * 60_000 : MAIL_EVERY - 5_000));
   for (let i = 0; i < due.length; i += 4) {
+    if (stopping) break;
     const batch = due.slice(i, i + 4);
     const results = await Promise.all(batch.map((a) => syncMailAccount(a.id)));
     results.forEach((r, j) => {
@@ -54,12 +61,15 @@ async function syncMail() {
 }
 
 let analyzing = false;
-/** 新收到的邮件默认都分析：同步完马上跑，4 封并行 */
+const aiFailures = new Map<string, number>();
+
+/** 新收到的邮件默认都分析：同步完马上跑，4 封并行；遇 429/5xx 临时错误最多重试 3 次，避免永久漏标 */
 async function analyzeNewMail() {
-  if (!aiConfigured() || analyzing) return;
+  if (!aiConfigured() || analyzing || stopping) return;
   analyzing = true;
   try {
     for (let round = 0; round < 5; round++) {
+      if (stopping) break;
       const rows = await prisma.mailMessage.findMany({
         where: { folder: "INBOX", aiAnalyzedAt: null, date: { gt: new Date(Date.now() - 3 * 86_400_000) } },
         orderBy: { date: "desc" },
@@ -67,24 +77,36 @@ async function analyzeNewMail() {
         select: { id: true, fromAddr: true, fromName: true, subject: true, text: true, snippet: true },
       });
       if (!rows.length) break;
+      let hitTransient = false;
       for (let i = 0; i < rows.length; i += 4) {
         await Promise.all(
           rows.slice(i, i + 4).map(async (m) => {
             try {
               const r = await analyzeMail({ from: `${m.fromName ?? ""} <${m.fromAddr}>`, subject: m.subject, text: m.text ?? m.snippet });
+              aiFailures.delete(m.id);
               await prisma.mailMessage.update({
                 where: { id: m.id },
                 data: { aiSummary: r.summary, aiIntent: r.intent, aiPriority: r.priority, aiAnalyzedAt: new Date() },
               });
               await maybeCreateLeadFromAnalyzedMail(m.id).catch(() => {});
             } catch (e) {
-              // 失败也打上时间，避免反复重试同一封
-              await prisma.mailMessage.update({ where: { id: m.id }, data: { aiAnalyzedAt: new Date() } });
-              log("[ai]", "analyze failed", (e as Error).message);
+              const msg = e instanceof Error ? e.message : String(e);
+              const tries = (aiFailures.get(m.id) ?? 0) + 1;
+              const transient = /429|5\d\d|timeout|timed out|ECONNRESET|fetch failed|限流|拥挤/i.test(msg);
+              if (transient && tries < 3) {
+                aiFailures.set(m.id, tries);
+                hitTransient = true;
+              } else {
+                aiFailures.delete(m.id);
+                await prisma.mailMessage.update({ where: { id: m.id }, data: { aiAnalyzedAt: new Date() } });
+              }
+              log("[ai]", "analyze failed", `(try ${tries})`, msg);
             }
           }),
         );
       }
+      if (aiFailures.size > 1000) aiFailures.clear();
+      if (hitTransient) break;
     }
   } finally {
     analyzing = false;
@@ -97,6 +119,20 @@ async function recycle() {
     const n = await recyclePool(t.id);
     if (n) log("[pool]", `${t.name}: 回收 ${n} 个客户`);
   }
+}
+
+/** 定期清理：超期报价单自动标为 EXPIRED + 清理已过期的登录 Session */
+async function maintenance() {
+  const now = new Date();
+  const [expiredQuotes, prunedSessions] = await Promise.all([
+    prisma.quotation.updateMany({
+      where: { status: { in: ["SENT", "APPROVED", "DRAFT"] }, validUntil: { lt: now } },
+      data: { status: "EXPIRED" },
+    }),
+    prisma.session.deleteMany({ where: { expiresAt: { lt: now } } }),
+  ]);
+  if (expiredQuotes.count) log("[maintenance]", `标记 ${expiredQuotes.count} 份过期报价单`);
+  if (prunedSessions.count) log("[maintenance]", `清理 ${prunedSessions.count} 条过期会话`);
 }
 
 async function expireMemories() {
@@ -122,6 +158,7 @@ const timers = [
   every(3_000, "wa", reconcileWhatsapp),
   every(20_000, "wa-avatar", refreshWaAvatars),
   every(60 * 60_000, "pool", recycle),
+  every(60 * 60_000, "maintenance", maintenance),
   every(60_000, "sequences", () => runSequences(log)),
   every(6 * 60 * 60_000, "memory", expireMemories),
   every(10 * 60_000, "memory-learn", learnMemories),
@@ -131,9 +168,17 @@ const timers = [
 ];
 
 async function stop() {
-  log("worker stopping");
+  if (stopping) return;
+  stopping = true;
+  log("worker stopping, waiting for in-flight tasks:", inFlight.size);
   timers.forEach(clearInterval);
   shutdownWhatsapp();
+  if (inFlight.size > 0) {
+    await Promise.race([
+      Promise.allSettled([...inFlight]),
+      new Promise((r) => setTimeout(r, 15_000)),
+    ]);
+  }
   await prisma.$disconnect();
   process.exit(0);
 }

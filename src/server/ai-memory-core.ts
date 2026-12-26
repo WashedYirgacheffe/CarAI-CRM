@@ -271,11 +271,25 @@ export async function store(actor: Actor, s: StoreInput): Promise<SaveResult> {
       };
     }
     const m = await db.aiMemory.create({ data: { ...data, keywords: cleanKeywords(`${keywords}, ${old.keywords}`), pinned: old.pinned } });
-    await db.aiMemory.updateMany({
-      where: { id: old.id },
-      data: { status: "superseded", supersededById: m.id, archivedAt: new Date(), disputed: false },
-    });
-    return { ok: true, op: "updated", id: m.id, title, scope, trusted, note: `已更新（旧的「${old.title}」留作历史）` };
+    // 非管理员提交团队记忆待审提案时，绝不能提前下线管理员已生效的团队记忆
+    if (!(scope === "team" && !actor.admin)) {
+      await db.aiMemory.updateMany({
+        where: { id: old.id },
+        data: { status: "superseded", supersededById: m.id, archivedAt: new Date(), disputed: false },
+      });
+    }
+    return {
+      ok: true,
+      op: scope === "team" && !actor.admin ? "saved" : "updated",
+      id: m.id,
+      title,
+      scope,
+      trusted,
+      note:
+        scope === "team" && !actor.admin
+          ? `已提交团队记忆修改提议，等管理员确认后才会替换「${old.title}」`
+          : `已更新（旧的「${old.title}」留作历史）`,
+    };
   }
 
   const m = await db.aiMemory.create({ data });

@@ -171,9 +171,16 @@ export function DocEditor({
   function changeCurrency(next: string) {
     const prev = currency;
     setCurrency(next);
-    if (!rates[prev] || !rates[next]) return;
-    const conv = (s: string) => (s === "" ? s : String(convertPrice(num(s), prev, next, rates)));
     const hasMoney = rows.some((r) => num(r.unitPrice) > 0) || Object.values(fees).some((v) => num(v) > 0);
+    if (!rates[prev] || !rates[next]) {
+      if (hasMoney) {
+        toast.warning(`尚未配置 ${!rates[next] ? next : prev} 汇率，未自动换算单价`, {
+          description: "请手动核对单价，或先到「设置 → 单据设置」中配置汇率",
+        });
+      }
+      return;
+    }
+    const conv = (s: string) => (s === "" ? s : String(convertPrice(num(s), prev, next, rates)));
     if (!hasMoney) return;
     setRows((rs) => rs.map((r) => ({ ...r, unitPrice: conv(r.unitPrice) })));
     setFees((f) => ({

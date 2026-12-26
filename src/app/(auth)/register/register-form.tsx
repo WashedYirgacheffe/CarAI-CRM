@@ -7,16 +7,23 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FieldErrors, FormMessage } from "@/components/form-bits";
 import { registerAction } from "../actions";
 
-export function RegisterForm() {
+export function RegisterForm({ requireInvite = false }: { requireInvite?: boolean }) {
   const [state, action, pending] = useActionForm(registerAction);
 
   return (
     <form onSubmit={action}>
       <FieldGroup>
         <FormMessage state={state} />
+        {requireInvite && (
+          <Field>
+            <FieldLabel htmlFor="inviteCode">邀请码</FieldLabel>
+            <Input id="inviteCode" name="inviteCode" required autoFocus placeholder="请输入管理员提供的邀请码" />
+            <FieldErrors state={state} name="inviteCode" />
+          </Field>
+        )}
         <Field>
           <FieldLabel htmlFor="companyName">企业名称</FieldLabel>
-          <Input id="companyName" name="companyName" required autoFocus placeholder="例如：宁波某某进出口有限公司" />
+          <Input id="companyName" name="companyName" required autoFocus={!requireInvite} placeholder="例如：宁波某某进出口有限公司" />
           <FieldErrors state={state} name="companyName" />
         </Field>
         <Field>

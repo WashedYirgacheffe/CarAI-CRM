@@ -129,5 +129,15 @@ describe("MailSequence 双节奏调度（已打开高频 vs 未打开月度降�
       now: openedDay2,
     });
     assert.equal(acc3, null);
+
+    // 轮推回绕到第 0 步（delayDays=0）时使用 fallbackDelayDays，避免刚打开 1 分钟后立刻重发第 1 封
+    const accWrap = computeAcceleratedNextAt({
+      lastSentAt,
+      currentNextAt,
+      nextStepDelayDays: 0,
+      fallbackDelayDays: 7,
+      now: openedDay2,
+    });
+    assert.equal(accWrap?.getTime(), t0.getTime() + 7 * DAY);
   });
 });

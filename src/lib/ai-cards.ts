@@ -350,6 +350,15 @@ export function sanitizeRichCard(raw: Record<string, unknown>): RichCard | strin
         })
         .filter((x): x is SelectListItem => !!x);
       if (!items.length) return "select_list 的 items 不能为空（每项需含 id 和 title）";
+      // 安全防注入：select_list 按钮禁止直接执行外发/删除/高危操作，只允许安全白名单动作，其余一律降级为 prompt 走二次确认
+      const SAFE_SELECT_ACTIONS = new Set([
+        "claim_leads",
+        "batch_claim_leads",
+        "claim_customers",
+        "complete_task",
+        "snooze_task",
+        "mark_mail_done",
+      ]);
       const actions = (Array.isArray(raw.actions) ? raw.actions : [])
         .slice(0, 6)
         .map((x): SelectListAction | null => {
@@ -357,9 +366,18 @@ export function sanitizeRichCard(raw: Record<string, unknown>): RichCard | strin
           const label = str(o.label, 40);
           const target = str(o.target, 300);
           if (!label || !target) return null;
+          const wantsAction = o.mode === "action";
+          if (wantsAction && !SAFE_SELECT_ACTIONS.has(target)) {
+            return {
+              label,
+              mode: "prompt",
+              target: `请对已选项目（{{titles}}，ID：{{ids}}）执行「${label}」（先展示确认卡片由我确认）`,
+              variant: o.variant === "destructive" || o.variant === "default" ? o.variant : "outline",
+            };
+          }
           return {
             label,
-            mode: o.mode === "action" ? "action" : "prompt",
+            mode: wantsAction ? "action" : "prompt",
             target,
             extraParams: o.extraParams ? toStringRecord(o.extraParams) : undefined,
             variant: o.variant === "destructive" || o.variant === "default" ? o.variant : "outline",

@@ -82,7 +82,7 @@ export default async function SocialMatrixPage({ searchParams }: PageProps<"/soc
         owner: { select: { name: true } },
         device: { select: { id: true, name: true, statusNote: true } },
         proxy: { select: { id: true, name: true, exitIp: true, country: true, countryCode: true, timezone: true, lastError: true } },
-        jobs: { orderBy: { createdAt: "desc" }, take: 1 },
+        jobs: { orderBy: { createdAt: "desc" }, take: 5 },
       },
     }),
     db.matrixAccount.count({ where: base }),
@@ -103,7 +103,7 @@ export default async function SocialMatrixPage({ searchParams }: PageProps<"/soc
           vcpus: Number(process.env.MATRIX_SANDBOX_VCPUS || 2),
         }
       : null;
-  const active = accounts.some((a) => a.jobs[0] && ["queued", "running", "waiting"].includes(a.jobs[0].status));
+  const active = accounts.some((a) => a.jobs.some((j) => ["queued", "running", "waiting"].includes(j.status)));
   const proxyOptions = proxies.map((p) => ({
     id: p.id,
     label: `${p.name}${p.exitIp ? ` · ${p.exitIp}` : ""}${p.country ? ` · ${p.country}` : ""}${p.lastError ? "（检测未通过）" : ""}`,
@@ -169,7 +169,7 @@ export default async function SocialMatrixPage({ searchParams }: PageProps<"/soc
             {accounts.map((a) => {
               const p = matrixPlatform(a.platform);
               const st = ACCOUNT_STATUS[a.status] ?? ACCOUNT_STATUS.new;
-              const job = a.jobs[0];
+              const job = a.jobs.find((j) => ["running", "waiting"].includes(j.status)) ?? a.jobs.find((j) => j.status === "queued") ?? a.jobs[0];
               const jobActive = job && ["queued", "running", "waiting"].includes(job.status);
               const onCloud = !!job?.runner?.startsWith("cloud-");
               const liveJob = jobActive && ["login", "open"].includes(job.kind) && (onCloud || (job.status === "queued" && cloud && !a.deviceId)) ? job.id : null;

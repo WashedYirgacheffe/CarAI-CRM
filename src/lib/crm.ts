@@ -444,6 +444,20 @@ export function countryName(code: string | null | undefined) {
 
 export const COUNTRIES = COUNTRY_TABLE.map(([code, name]) => ({ code, name }));
 
+let enRegionNames: Intl.DisplayNames | null = null;
+/** 国家代码 → 英文国家名（用于英文/外文开发信模板 {{country}}，如 DE -> Germany） */
+export function countryNameEn(code: string | null | undefined): string {
+  if (!code) return "";
+  const upper = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper)) return code.trim();
+  try {
+    enRegionNames ??= new Intl.DisplayNames(["en"], { type: "region" });
+    return enRegionNames.of(upper) ?? upper;
+  } catch {
+    return upper;
+  }
+}
+
 // ── 查重 ──
 
 const COMPANY_SUFFIXES =

@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import { DocEditor } from "@/components/crm/doc-editor";
-import { can, requireUser } from "@/server/auth";
-import { docEditorData, getOrderForUser, serializeItems, withCurrentCustomer } from "@/server/documents";
+import { requireUser } from "@/server/auth";
+import { canEditOrderRecord, docEditorData, getOrderForUser, serializeItems, withCurrentCustomer } from "@/server/documents";
 import { toLocalInput } from "@/lib/crm";
 import { saveOrderAction } from "../../actions";
 
@@ -14,7 +14,7 @@ export default async function EditOrderPage({ params }: PageProps<"/orders/[id]/
   const user = await requireUser();
   const o = await getOrderForUser(user, id);
   if (!o) notFound();
-  if (!can(user, "order.edit")) redirect(`/orders/${id}`);
+  if (!(await canEditOrderRecord(user, o))) redirect(`/orders/${id}`);
   const data = await docEditorData(user);
   const tz = user.timezone;
 

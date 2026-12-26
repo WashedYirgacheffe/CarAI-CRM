@@ -1242,7 +1242,8 @@ async function openSpace(ctx: Ctx, args: Record<string, unknown>) {
 async function researchCompany(user: CurrentUser, args: Record<string, unknown>) {
   if (!can(user, "ai.use")) return { error: "没有使用 AI 的权限" };
   const customerId = typeof args.customerId === "string" && args.customerId ? args.customerId : null;
-  if (customerId && !(await getCustomerForUser(user, customerId))) return { error: "客户不存在或没有权限" };
+  const custAccess = customerId ? await getCustomerForUser(user, customerId) : null;
+  if (customerId && !custAccess) return { error: "客户不存在或没有权限" };
   const db = tenantDb(user.tenantId);
   if (customerId && args.refresh !== true) {
     const old = await db.aiResearch.findFirst({
@@ -1270,7 +1271,7 @@ async function researchCompany(user: CurrentUser, args: Record<string, unknown>)
     }
     return { error: "还在查，稍后到客户页「AI 穿透」看结果" };
   }
-  await runResearch(r.id, { website });
+  await runResearch(r.id, { website, actor: user, canEditCustomer: custAccess?.access.edit ?? false });
   const row = await db.aiResearch.findFirst({ where: { id: r.id } });
   return row ? { ...researchBrief(row), note: customerId ? "完整报告在客户页「AI 穿透」里" : undefined } : { error: "穿透失败" };
 }
@@ -1281,6 +1282,9 @@ const OUTSIDE_TOOLS = new Set([
   "list_mail",
   "read_whatsapp_chat",
   "list_whatsapp_chats",
+  "list_social_threads",
+  "list_leads",
+  "read_file",
   "view_image",
   "web_search",
   "read_webpage",

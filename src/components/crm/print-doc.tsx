@@ -7,6 +7,10 @@ export type PrintSeller = {
   email: string | null;
   website: string | null;
   bankInfo: string | null;
+  logoUrl?: string | null;
+  stampUrl?: string | null;
+  signatureUrl?: string | null;
+  salesContact?: string | null;
 };
 
 export type PrintDocData = {
@@ -71,18 +75,28 @@ export function PrintDoc({ seller, doc, tz }: { seller: PrintSeller; doc: PrintD
     ["Currency", c],
   ];
 
+  const units = [...new Set(doc.items.map((i) => i.unit.trim()).filter(Boolean))];
+  const sameUnit = units.length === 1 ? units[0] : null;
+  const totalQty = sameUnit ? doc.items.reduce((s, i) => s + Number(i.quantity || 0), 0) : null;
+
   return (
-    <article className="mx-auto max-w-[210mm] bg-white p-[12mm] text-[11px] leading-relaxed text-neutral-900 shadow-sm print:max-w-none print:p-0 print:shadow-none">
+    <article className="trade-doc mx-auto max-w-[210mm] bg-white p-[12mm] text-[11px] leading-relaxed text-neutral-900 shadow-sm print:max-w-none print:p-0 print:shadow-none">
       {/* 抬头 */}
       <header className="flex items-start justify-between gap-6 border-b-2 border-neutral-900 pb-4">
-        <div className="min-w-0">
-          <p className="text-lg font-bold tracking-tight">{seller.name}</p>
-          {seller.address && <p className="whitespace-pre-line text-neutral-600">{seller.address}</p>}
-          <p className="text-neutral-600">
-            {[seller.phone && `Tel: ${seller.phone}`, seller.email && `Email: ${seller.email}`, seller.website]
-              .filter(Boolean)
-              .join("  ·  ")}
-          </p>
+        <div className="flex min-w-0 items-start gap-3">
+          {seller.logoUrl && (
+            // eslint-disable-next-line @next/next/no-img-element -- 打印页直接用原图
+            <img src={seller.logoUrl} alt={seller.name} className="h-12 max-w-[44mm] shrink-0 object-contain" />
+          )}
+          <div className="min-w-0">
+            <p className="text-lg font-bold tracking-tight">{seller.name}</p>
+            {seller.address && <p className="whitespace-pre-line text-neutral-600">{seller.address}</p>}
+            <p className="text-neutral-600">
+              {[seller.phone && `Tel: ${seller.phone}`, seller.email && `Email: ${seller.email}`, seller.website]
+                .filter(Boolean)
+                .join("  ·  ")}
+            </p>
+          </div>
         </div>
         <div className="shrink-0 text-right">
           <p className="text-xl font-bold tracking-wide">{isPI ? "PROFORMA INVOICE" : "QUOTATION"}</p>
@@ -164,34 +178,37 @@ export function PrintDoc({ seller, doc, tz }: { seller: PrintSeller; doc: PrintD
               <td className="border border-neutral-300 px-1.5 py-1 text-right tabular-nums">{formatAmount(it.amount)}</td>
             </tr>
           ))}
-        </tbody>
-        <tfoot>
+          {/* 合计行放在 tbody 末尾，避免跨页打印时 tfoot 在每页底部重复印出总金额 */}
           {extra.length > 0 && (
-            <tr>
+            <tr className="break-inside-avoid">
               <td colSpan={hasImages ? 6 : 5} className="border border-neutral-300 px-1.5 py-1 text-right">
                 Subtotal
               </td>
-              <td className="border border-neutral-300 px-1.5 py-1 text-right tabular-nums">{formatAmount(doc.subtotal)}</td>
+              <td className="border border-neutral-300 px-1.5 py-1 text-right tabular-nums">{formatAmount(doc.subtotal, c)}</td>
             </tr>
           )}
           {extra.map(([k, v]) => (
-            <tr key={k}>
+            <tr key={k} className="break-inside-avoid">
               <td colSpan={hasImages ? 6 : 5} className="border border-neutral-300 px-1.5 py-1 text-right">
                 {k}
               </td>
               <td className="border border-neutral-300 px-1.5 py-1 text-right tabular-nums">
                 {k === "Discount" ? "-" : ""}
-                {formatAmount(v)}
+                {formatAmount(v, c)}
               </td>
             </tr>
           ))}
-          <tr className="font-bold">
-            <td colSpan={hasImages ? 6 : 5} className="border border-neutral-300 px-1.5 py-1.5 text-right">
+          <tr className="break-inside-avoid font-bold">
+            <td colSpan={hasImages ? 4 : 3} className="border border-neutral-300 px-1.5 py-1.5 text-right">
               Total {doc.tradeTerm ? `${doc.tradeTerm} ${doc.port ?? ""}`.trim() : ""}
             </td>
+            <td className="border border-neutral-300 px-1.5 py-1.5 text-right whitespace-nowrap tabular-nums">
+              {totalQty !== null && sameUnit ? `${formatQty(totalQty)} ${sameUnit}` : ""}
+            </td>
+            <td className="border border-neutral-300 px-1.5 py-1.5" />
             <td className="border border-neutral-300 px-1.5 py-1.5 text-right whitespace-nowrap tabular-nums">{formatAmount(doc.total, c)}</td>
           </tr>
-        </tfoot>
+        </tbody>
       </table>
       <p className="mt-1.5 font-medium">{amountInWords(doc.total, c)}</p>
 
@@ -217,17 +234,35 @@ export function PrintDoc({ seller, doc, tz }: { seller: PrintSeller; doc: PrintD
         )}
       </section>
 
-      {/* 签字 */}
+      {/* 签字与电子公章 */}
       <section className="mt-10 grid break-inside-avoid grid-cols-2 gap-12">
         {(isPI ? ["Seller", "Buyer"] : ["Prepared by"]).map((who) => (
-          <div key={who}>
-            <div className="h-10 border-b border-neutral-400" />
+          <div key={who} className="relative">
+            <div className="relative flex h-16 items-end border-b border-neutral-400 pb-1">
+              {who !== "Buyer" && seller.signatureUrl && (
+                // eslint-disable-next-line @next/next/no-img-element -- 打印页手写签名
+                <img src={seller.signatureUrl} alt="Signature" className="max-h-12 max-w-[42mm] object-contain" />
+              )}
+              {who !== "Buyer" && seller.stampUrl && (
+                // eslint-disable-next-line @next/next/no-img-element -- 打印页电子公章
+                <img
+                  src={seller.stampUrl}
+                  alt="Company Stamp"
+                  className="pointer-events-none absolute right-2 -bottom-4 h-20 w-20 object-contain opacity-90"
+                />
+              )}
+            </div>
             <p className="mt-1 text-neutral-500">
               {who}: {who === "Buyer" ? doc.buyerName : seller.name}
             </p>
           </div>
         ))}
       </section>
+      {seller.salesContact && (
+        <p className="mt-6 border-t border-neutral-200 pt-2 text-[10px] text-neutral-500 whitespace-pre-line">
+          {seller.salesContact}
+        </p>
+      )}
     </article>
   );
 }

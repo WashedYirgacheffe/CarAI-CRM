@@ -93,7 +93,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
         })
       : [],
     db.orderPayment.findMany({
-      where: { order: scope, receivedAt: { gte: paySince } },
+      where: { order: { ...scope, status: { notIn: [...ORDER_NOT_COUNTED] } }, receivedAt: { gte: paySince } },
       select: { amount: true, receivedAt: true, order: { select: { exchangeRate: true } } },
       take: 20000,
     }),
@@ -112,7 +112,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
         deliveryDate: true,
         customer: { select: { id: true, name: true } },
         owner: { select: { name: true } },
-        plans: { select: { id: true, label: true, amount: true, dueDate: true } },
+        plans: { orderBy: [{ dueDate: "asc" }, { sort: "asc" }], select: { id: true, label: true, amount: true, dueDate: true } },
       },
       take: 5000,
     }),
@@ -154,10 +154,15 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/payment
         todayDate,
       );
       let planned = 0;
+      let remainingCap = o.due;
       for (const p of sched.filter((x) => x.due > 0)) {
-        planned += p.due;
-        aging[agingBucket(p.overdueDays)] += p.due * Number(o.exchangeRate);
-        installments.push({ key: p.id, order: o, label: p.label, dueDate: p.dueDate, due: p.due, overdueDays: p.overdueDays });
+        if (remainingCap <= 0) break;
+        const cappedDue = round2(Math.min(p.due, remainingCap));
+        if (cappedDue <= 0) break;
+        remainingCap = round2(remainingCap - cappedDue);
+        planned = round2(planned + cappedDue);
+        aging[agingBucket(p.overdueDays)] += cappedDue * Number(o.exchangeRate);
+        installments.push({ key: p.id, order: o, label: p.label, dueDate: p.dueDate, due: cappedDue, overdueDays: p.overdueDays });
       }
       // 计划合计比订单金额少：差额算进「未设计划」
       const rest = round2(o.due - planned);

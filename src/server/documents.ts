@@ -4,7 +4,7 @@ import { prisma, tenantDb } from "@/server/db";
 import { scopeOwnerIds } from "@/server/scope";
 import { can, type CurrentUser } from "@/server/auth";
 import { CURRENCIES } from "@/lib/crm";
-import { computeTotals, lineAmount, round2, round4 } from "@/lib/docs";
+import { computeTotals, lineAmount, round2, round3, round4 } from "@/lib/docs";
 
 /** 企业汇率表：1 外币 = x 人民币 */
 export async function getRates(tenantId: string): Promise<Record<string, number>> {
@@ -25,6 +25,22 @@ export async function docInScope(user: CurrentUser, ownerId: string | null) {
   return ids === null || (!!ownerId && ids.includes(ownerId));
 }
 
+/** 判断用户是否可编辑指定订单（有 order.edit 且在范围内，或业务员本人创建的草稿/被驳回订单） */
+export async function canEditOrderRecord(
+  user: CurrentUser,
+  o: { ownerId: string | null; createdById: string | null; status: string; approval: string },
+) {
+  if (can(user, "order.edit") && (await docInScope(user, o.ownerId))) return true;
+  if (
+    can(user, "order.create") &&
+    (o.ownerId === user.id || o.createdById === user.id) &&
+    (o.status === "DRAFT" || o.approval === "REJECTED")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** 企业时区下的 yyyymmdd */
 function ymd(tz: string, date = new Date()) {
   const p = Object.fromEntries(
@@ -35,16 +51,20 @@ function ymd(tz: string, date = new Date()) {
   return `${p.year}${p.month}${p.day}`;
 }
 
-/** 下一个单号：QT20261107-001 / SO20261107-001（按天流水） */
+/** 下一个单号：QT20261107-001 / SO20261107-001（按天流水，按数值取最大防 1000 单字典序碰撞） */
 export async function nextDocNo(tenantId: string, kind: "quotation" | "order", tz: string) {
   const prefix = `${kind === "quotation" ? "QT" : "SO"}${ymd(tz)}-`;
   const where = { tenantId, no: { startsWith: prefix } };
-  const last =
+  const rows =
     kind === "quotation"
-      ? await prisma.quotation.findFirst({ where, orderBy: { no: "desc" }, select: { no: true } })
-      : await prisma.order.findFirst({ where, orderBy: { no: "desc" }, select: { no: true } });
-  const seq = last ? Number(last.no.slice(prefix.length)) + 1 : 1;
-  return prefix + String(seq).padStart(3, "0");
+      ? await prisma.quotation.findMany({ where, select: { no: true } })
+      : await prisma.order.findMany({ where, select: { no: true } });
+  let max = 0;
+  for (const r of rows) {
+    const n = Number(r.no.slice(prefix.length));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return prefix + String(max + 1).padStart(3, "0");
 }
 
 export function isUniqueError(e: unknown) {
@@ -120,27 +140,51 @@ export const docBaseSchema = z.object({
 
 export type DocBase = z.infer<typeof docBaseSchema>;
 
-/** 计算明细金额与合计，得到可直接写库的数据 */
+/** 计算明细金额与合计，得到可直接写库的数据（先按库精度舍入数量/单价再算行金额，保证数量×单价=行金额、行金额之和=小计） */
 export function buildDocMoney(d: DocBase) {
-  const items = d.items.map((it, sort) => ({
-    ...it,
-    sort,
-    quantity: round4(it.quantity),
-    unitPrice: round4(it.unitPrice),
-    amount: lineAmount(it.quantity, it.unitPrice),
-  }));
+  const items = d.items.map((it, sort) => {
+    const quantity = round3(it.quantity);
+    const unitPrice = round4(it.unitPrice);
+    return {
+      ...it,
+      sort,
+      quantity,
+      unitPrice,
+      amount: lineAmount(quantity, unitPrice),
+    };
+  });
   const fees = { discount: round2(d.discount), shippingFee: round2(d.shippingFee), otherFee: round2(d.otherFee) };
   const { subtotal, total } = computeTotals(items, fees);
   return { items, fees, subtotal, total };
 }
 
-/** 明细里引用的产品必须属于本企业，否则清掉引用 */
-export async function sanitizeProductIds<T extends { productId: string | null }>(tenantId: string, items: T[]) {
+/** 明细里引用的产品必须属于本企业（新建时仅允许在售产品），图片路径必须属于本企业，防跨租户签名 */
+export async function sanitizeProductIds<T extends { productId: string | null; imageUrl?: string | null }>(
+  tenantId: string,
+  items: T[],
+  opts?: { allowInactive?: boolean },
+) {
   const ids = [...new Set(items.map((i) => i.productId).filter(Boolean))] as string[];
-  if (!ids.length) return items;
-  const found = await tenantDb(tenantId).product.findMany({ where: { id: { in: ids } }, select: { id: true } });
-  const ok = new Set(found.map((p) => p.id));
-  return items.map((i) => (i.productId && !ok.has(i.productId) ? { ...i, productId: null } : i));
+  const ok = new Set<string>();
+  if (ids.length) {
+    const found = await tenantDb(tenantId).product.findMany({
+      where: { id: { in: ids }, ...(opts?.allowInactive ? {} : { status: "ACTIVE" }) },
+      select: { id: true },
+    });
+    for (const p of found) ok.add(p.id);
+  }
+  const safeImg = (url: string | null | undefined) => {
+    if (!url) return null;
+    if (url.startsWith("/api/files/")) {
+      return url.startsWith(`/api/files/${tenantId}/`) ? url : null;
+    }
+    return /^https?:\/\//i.test(url) ? url : null;
+  };
+  return items.map((i) => ({
+    ...i,
+    productId: i.productId && ok.has(i.productId) ? i.productId : null,
+    ...("imageUrl" in i ? { imageUrl: safeImg(i.imageUrl) } : {}),
+  }));
 }
 
 /** 编辑器需要的数据：在售产品、汇率、数据范围内的客户（含联系人和商机） */
@@ -267,7 +311,7 @@ export function withCurrentCustomer(
   );
 }
 
-/** 单据抬头（卖方信息）；没填英文名时退回企业名称 */
+/** 单据抬头（卖方信息，含 Logo / 电子公章 / 签名 / 业务员底栏）；没填英文名时退回企业名称 */
 export async function getSeller(tenantId: string) {
   const t = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
   return {
@@ -277,5 +321,9 @@ export async function getSeller(tenantId: string) {
     email: t.docEmail,
     website: t.docWebsite,
     bankInfo: t.docBankInfo,
+    logoUrl: t.docLogoUrl,
+    stampUrl: t.docStampUrl,
+    signatureUrl: t.docSignatureUrl,
+    salesContact: t.docSalesContact,
   };
 }

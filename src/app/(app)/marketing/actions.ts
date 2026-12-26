@@ -4,12 +4,13 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser, type CurrentUser } from "@/server/auth";
+import { audit } from "@/server/audit";
 import { aiConfigured, aiJson, AiError } from "@/server/ai";
 import { inScope, ownedWhere } from "@/server/scope";
 import { enroll, type Recipient } from "@/server/sequences";
 import { MAX_SEQUENCE_STEPS } from "@/lib/sequences";
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
-import { countryName } from "@/lib/crm";
+import { countryName, countryNameEn } from "@/lib/crm";
 
 const denied = (message = "没有操作权限"): ActionState => ({ ok: false, message });
 
@@ -141,6 +142,18 @@ export async function stopEnrollmentsAction(sequenceId: string, ids: string[]): 
   return { ok: true, message: count ? `已停止 ${count} 位收件人` : "选中的收件人都不在进行中" };
 }
 
+export async function retryFailedEnrollmentsAction(sequenceId: string, ids: string[]): Promise<ActionState> {
+  const user = await mailUser();
+  if (!user) return denied();
+  if (!(await ownSequence(user, sequenceId))) return denied();
+  const { count } = await prisma.mailEnrollment.updateMany({
+    where: { sequenceId, id: { in: ids }, status: "FAILED" },
+    data: { status: "ACTIVE", error: null, nextAt: new Date() },
+  });
+  revalidate(sequenceId);
+  return { ok: count > 0, message: count ? `已重新排队 ${count} 位失败收件人` : "选中的收件人里没有发送失败的记录" };
+}
+
 export async function removeEnrollmentsAction(sequenceId: string, ids: string[]): Promise<ActionState> {
   const user = await mailUser();
   if (!user) return denied();
@@ -269,7 +282,7 @@ export async function enrollAction(
         email: c.contacts[0].email!,
         name: c.contacts[0].name,
         company: c.name,
-        country: c.country ? countryName(c.country) : null,
+        country: c.country ? countryNameEn(c.country) : null,
         customerId: c.id,
         contactId: c.contacts[0].id,
       }));
@@ -283,7 +296,7 @@ export async function enrollAction(
       email: l.email!,
       name: l.contactName,
       company: l.companyName,
-      country: l.country ? countryName(l.country) : null,
+      country: l.country ? countryNameEn(l.country) : null,
       leadId: l.id,
       customerId: l.customerId,
     }));
@@ -300,12 +313,15 @@ export async function enrollAction(
         const email = at >= 0 ? cells.splice(at, 1)[0].replace(/^<|>$/g, "") : line;
         return { email, name: cells[0] || null, company: cells[1] || null, country: cells[2] || null };
       });
-    // 已在 CRM 里的邮箱关联到对应客户
+    // 已在 CRM 里的邮箱关联到对应客户（仅限当前用户数据范围内）
     const emails = list.map((r) => r.email.toLowerCase());
-    const contacts = await db.contact.findMany({
-      where: { email: { in: emails, mode: "insensitive" } },
-      select: { id: true, email: true, name: true, customer: { select: { id: true, name: true, country: true } } },
-    });
+    const scope = await ownedWhere(user);
+    const contacts = can(user, "customer.view")
+      ? await db.contact.findMany({
+          where: { email: { in: emails, mode: "insensitive" }, customer: scope },
+          select: { id: true, email: true, name: true, customer: { select: { id: true, name: true, country: true } } },
+        })
+      : [];
     const byEmail = new Map(contacts.map((c) => [c.email!.toLowerCase(), c]));
     list = list.map((r) => {
       const c = byEmail.get(r.email.toLowerCase());
@@ -314,7 +330,7 @@ export async function enrollAction(
         ...r,
         name: r.name ?? c.name,
         company: r.company ?? c.customer.name,
-        country: r.country ?? (c.customer.country ? countryName(c.customer.country) : null),
+        country: r.country ?? (c.customer.country ? countryNameEn(c.customer.country) : null),
         customerId: c.customer.id,
         contactId: c.id,
       };
@@ -325,6 +341,44 @@ export async function enrollAction(
   const r = await enroll(user.tenantId, sequenceId, list);
   revalidate(sequenceId);
   return summary(r);
+}
+
+// ── 邮件退订 / 退信黑名单管理 ──
+
+const SUPPRESSION_REASONS = new Set(["manual", "unsubscribe", "bounce"]);
+
+export async function addSuppressionAction(emailRaw: string, reasonRaw = "manual"): Promise<ActionState> {
+  const user = await mailUser();
+  if (!user) return denied();
+  const email = emailRaw.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, message: "请输入有效的邮箱地址" };
+  const reason = SUPPRESSION_REASONS.has(reasonRaw) ? reasonRaw : "manual";
+  await prisma.mailSuppression.upsert({
+    where: { tenantId_email: { tenantId: user.tenantId, email } },
+    create: { tenantId: user.tenantId, email, reason },
+    update: { reason },
+  });
+  // 同时停掉该地址在企业内所有进行中的营销序列
+  await prisma.mailEnrollment.updateMany({
+    where: { tenantId: user.tenantId, email, status: "ACTIVE" },
+    data: { status: reason === "bounce" ? "BOUNCED" : "UNSUBSCRIBED", nextAt: null },
+  });
+  await audit(user, { action: "create", entity: "mail_suppression", entityName: email, summary: `将邮箱 ${email} 加入营销黑名单（${reason}）` });
+  revalidatePath("/marketing");
+  revalidatePath("/marketing/suppressions");
+  return { ok: true, message: `已将 ${email} 加入黑名单` };
+}
+
+export async function removeSuppressionAction(id: string): Promise<ActionState> {
+  const user = await mailUser();
+  if (!user) return denied();
+  const row = await tenantDb(user.tenantId).mailSuppression.findFirst({ where: { id }, select: { id: true, email: true } });
+  if (!row) return { ok: false, message: "记录不存在" };
+  await prisma.mailSuppression.delete({ where: { id: row.id } });
+  await audit(user, { action: "delete", entity: "mail_suppression", entityId: row.id, entityName: row.email, summary: `从营销黑名单移除了 ${row.email}` });
+  revalidatePath("/marketing");
+  revalidatePath("/marketing/suppressions");
+  return { ok: true, message: `已解封 ${row.email}，可重新加入营销序列` };
 }
 
 // ── P2：勾选产品系列 / 型号，AI 一键生成多轮主题开发信 ──
@@ -359,9 +413,10 @@ export async function generateSequenceStepsAction(input: GenerateSequenceInput):
   const delayDays = Math.min(90, Math.max(1, Math.round(Number(input.delayDays) || 7)));
   const db = tenantDb(user.tenantId);
 
+  const canViewProduct = can(user, "product.view");
   const [tenant, categories, products] = await Promise.all([
     prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { name: true, docCompanyName: true, docWebsite: true } }),
-    input.categoryIds.length
+    canViewProduct && input.categoryIds.length
       ? db.productCategory.findMany({
           where: { id: { in: input.categoryIds.slice(0, MAX_SEQUENCE_STEPS) } },
           orderBy: { sort: "asc" },
@@ -375,9 +430,9 @@ export async function generateSequenceStepsAction(input: GenerateSequenceInput):
           },
         })
       : Promise.resolve([]),
-    input.productIds.length
+    canViewProduct && input.productIds.length
       ? db.product.findMany({
-          where: { id: { in: input.productIds.slice(0, MAX_SEQUENCE_STEPS) } },
+          where: { id: { in: input.productIds.slice(0, MAX_SEQUENCE_STEPS) }, status: "ACTIVE" },
           orderBy: { updatedAt: "desc" },
           select: {
             sku: true,

@@ -42,7 +42,10 @@ export function customerFilterWhere(f: SegmentFilters, tz: string, now = new Dat
     else and.push({ grade: f.grade });
   }
   if (f.pending === "1") and.push({ companyPending: true });
-  if (f.star) and.push({ star: Number(f.star) });
+  if (f.star) {
+    const starNum = Number(f.star);
+    if (Number.isInteger(starNum) && starNum >= 0 && starNum <= 5) and.push({ star: starNum });
+  }
   if (f.country) and.push({ country: f.country });
   if (f.tag) and.push({ tags: { has: f.tag } });
   if (f.follow === "due") and.push({ nextFollowAt: { lt: dayRange(tz, now).end } });

@@ -42,13 +42,17 @@ function revalidate(orderId: string, customerId: string) {
   revalidatePath(`/customers/${customerId}`);
 }
 
-/** 批次号 SH20261117-01：当天第几批 */
+/** 批次号 SH20261117-01：按数值取当天最大序号 + 1，避免满 100 批时字典序 "99" > "100" 碰撞 */
 async function nextShipmentNo(tenantId: string, tz: string) {
   const day = dateInput(tz).replaceAll("-", "");
   const prefix = `SH${day}-`;
-  const last = await tenantDb(tenantId).shipment.findFirst({ where: { no: { startsWith: prefix } }, orderBy: { no: "desc" }, select: { no: true } });
-  const n = last ? Number(last.no.slice(prefix.length)) + 1 : 1;
-  return `${prefix}${String(n).padStart(2, "0")}`;
+  const rows = await tenantDb(tenantId).shipment.findMany({ where: { no: { startsWith: prefix } }, select: { no: true } });
+  let max = 0;
+  for (const r of rows) {
+    const n = Number(r.no.slice(prefix.length));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `${prefix}${String(max + 1).padStart(2, "0")}`;
 }
 
 const shipmentSchema = z.object({
@@ -100,11 +104,18 @@ export async function saveShipmentAction(_p: ActionState, fd: FormData): Promise
     if (raw && !v) return { ok: false, fieldErrors: { [k]: ["日期格式不正确"] } };
     dates[k] = v;
   }
+  if (dates.cutoffAt && dates.etd && dates.cutoffAt > dates.etd) {
+    return { ok: false, fieldErrors: { etd: ["预计开船日（ETD）不能早于截关日"] } };
+  }
+  if (dates.etd && dates.eta && dates.etd > dates.eta) {
+    return { ok: false, fieldErrors: { eta: ["预计到港日（ETA）不能早于预计开船日（ETD）"] } };
+  }
   const data = { ...d, ...dates };
 
   if (id) {
     const found = await editableShipment(user, id);
     if (!found) return denied();
+    if (found.o.status === "CANCELLED") return denied("已取消的订单不能修改发货批次");
     await tenantDb(user.tenantId).shipment.updateMany({ where: { id }, data });
     await syncEtaTask(user, { ...found.s, ...data }, found.o);
     await audit(user, { action: "update", entity: "shipment", entityId: id, entityName: found.s.no, summary: `修改了订单 ${found.o.no} 的发货批次 ${found.s.no}` });
@@ -114,6 +125,12 @@ export async function saveShipmentAction(_p: ActionState, fd: FormData): Promise
 
   const o = await editableOrder(user, orderId);
   if (!o) return denied();
+  if (o.status === "DRAFT" || o.status === "CANCELLED") {
+    return denied("草稿或已取消的订单不能新建发货批次");
+  }
+  if (o.approval === "PENDING" || o.approval === "REJECTED") {
+    return denied("订单折扣审批未通过，暂不能安排发货");
+  }
   let created = null;
   for (let i = 0; i < 5 && !created; i++) {
     const no = await nextShipmentNo(user.tenantId, tz);
@@ -185,17 +202,33 @@ export async function setShipmentStatusAction(id: string, status: string, at: st
   if (!st.success) return denied("状态不正确");
   const when = (at && parseLocalInput(at, user.timezone)) || new Date();
   const { s, o } = found;
+  if (o.status === "CANCELLED" && st.data !== "CANCELLED") {
+    return denied("已取消的订单无法推进发货状态");
+  }
+  const orderIdx = ["BOOKING", "BOOKED", "LOADED", "DEPARTED", "ARRIVED", "DELIVERED"] as const;
+  const targetRank = orderIdx.indexOf(st.data as (typeof orderIdx)[number]);
   const patch: Record<string, unknown> = { status: st.data };
-  if (st.data === "DEPARTED" && !s.atd) patch.atd = when;
-  if (st.data === "ARRIVED" && !s.ata) patch.ata = when;
-  if (st.data === "DELIVERED" && !s.deliveredAt) patch.deliveredAt = when;
+  // 支持显式传日期修正 ATD/ATA/签收日；回退到更早阶段时同步清空后续实际节点时间
+  if (st.data === "DEPARTED") patch.atd = when;
+  if (st.data === "ARRIVED") patch.ata = when;
+  if (st.data === "DELIVERED") patch.deliveredAt = when;
+  if (targetRank >= 0) {
+    if (targetRank < 3) patch.atd = null;
+    if (targetRank < 4) patch.ata = null;
+    if (targetRank < 5) patch.deliveredAt = null;
+  }
   await prisma.$transaction([
     prisma.shipment.updateMany({ where: { tenantId: user.tenantId, id }, data: patch }),
     prisma.shipmentEvent.create({ data: { shipmentId: id, status: st.data, at: when, note: note.trim().slice(0, 500) || null, userId: user.id } }),
   ]);
   const label = shipmentStatus(st.data, s.mode).label;
   let extra = "";
-  if (st.data === "DEPARTED" && (o.status === "CONFIRMED" || o.status === "PRODUCING") && o.approval !== "PENDING" && o.approval !== "REJECTED") {
+  if (
+    (st.data === "DEPARTED" || st.data === "ARRIVED" || st.data === "DELIVERED") &&
+    (o.status === "CONFIRMED" || o.status === "PRODUCING") &&
+    o.approval !== "PENDING" &&
+    o.approval !== "REJECTED"
+  ) {
     await prisma.order.updateMany({ where: { tenantId: user.tenantId, id: o.id }, data: { status: "SHIPPED" } });
     extra = "，订单已改为「已发货」";
   }

@@ -76,12 +76,23 @@ export async function createApiTokenAction(input: {
     }
     const target = await tenantDb(user.tenantId).user.findFirst({
       where: { id: d.targetUserId },
-      include: { role: { select: { name: true, dataScope: true } } },
+      include: { role: { select: { name: true, dataScope: true, permissions: true } } },
     });
     if (!target) return { ok: false, message: "目标成员不存在" };
     if (target.status !== "ACTIVE") return { ok: false, message: "该成员账号已停用，无法签发访问令牌" };
     if (target.isOwner && !user.isOwner) {
       return { ok: false, message: "只有主账号本人可为主账号生成访问令牌" };
+    }
+    if (!user.isOwner) {
+      const scopeRank: Record<string, number> = { SELF: 1, DEPARTMENT: 2, ALL: 3 };
+      const actorPerms = new Set<string>(user.permissions);
+      const targetPerms = target.role.permissions;
+      if (
+        (scopeRank[target.role.dataScope] ?? 0) > (scopeRank[user.dataScope] ?? 0) ||
+        targetPerms.some((p) => !actorPerms.has(p))
+      ) {
+        return { ok: false, message: "不能为权限或数据范围高于自己的成员签发访问令牌" };
+      }
     }
     targetUserId = target.id;
     targetName = target.name;
@@ -112,6 +123,7 @@ export async function createApiTokenAction(input: {
       name: d.name,
       prefix,
       scopes,
+      readonly: isReadonly,
       allowOutward,
       allowDelete,
       expiresAt,

@@ -16,6 +16,20 @@ export default async function PrintOrderPage({ params }: PageProps<"/print/order
   const user = await requireUser();
   const [o, seller] = await Promise.all([getOrderForUser(user, id), getSeller(user.tenantId)]);
   if (!o) notFound();
+  if (o.approval === "PENDING" || o.approval === "REJECTED") {
+    return (
+      <main className="mx-auto max-w-md px-6 py-24 text-center text-sm text-muted-foreground">
+        <p className="font-medium text-foreground">
+          {o.approval === "PENDING" ? "该订单折扣尚在审批中，审批通过后方可打印 PI 或导出 PDF。" : "该订单折扣审批已被驳回，请修改并重新通过审批后再打印。"}
+        </p>
+        <p className="mt-3">
+          <a href={`/orders/${id}`} className="text-primary underline">
+            返回订单详情
+          </a>
+        </p>
+      </main>
+    );
+  }
   return (
     <>
       <PrintToolbar backHref={`/orders/${id}`} hint="单据抬头和银行信息在「设置 → 单据设置」里维护" />

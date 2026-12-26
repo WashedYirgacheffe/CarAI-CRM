@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { can, requireUser } from "@/server/auth";
 import { tenantDb } from "@/server/db";
 import { getCustomerForUser } from "@/server/customers";
+import { docScopeWhere } from "@/server/documents";
 import { scopeMembers } from "@/server/scope";
 import { customerOptions } from "@/server/customer-list";
 import { asAddresses, asAttachments } from "@/server/mail/store";
@@ -48,6 +49,7 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
   const { customer, access } = found;
   const db = tenantDb(user.tenantId);
 
+  const dScope = await docScopeWhere(user);
   const [contacts, activities, opportunities, tasks, stages, options, members, quotations, orders, files] = await Promise.all([
     db.contact.findMany({ where: { customerId: id }, orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] }),
     db.activity.findMany({
@@ -67,8 +69,8 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
     db.stage.findMany({ orderBy: { sort: "asc" } }),
     customerOptions(user.tenantId),
     scopeMembers(user),
-    can(user, "quotation.view") ? db.quotation.findMany({ where: { customerId: id }, orderBy: { createdAt: "desc" }, take: 100 }) : null,
-    can(user, "order.view") ? db.order.findMany({ where: { customerId: id }, orderBy: { orderDate: "desc" }, take: 100 }) : null,
+    can(user, "quotation.view") ? db.quotation.findMany({ where: { AND: [{ customerId: id }, dScope] }, orderBy: { createdAt: "desc" }, take: 100 }) : null,
+    can(user, "order.view") ? db.order.findMany({ where: { AND: [{ customerId: id }, dScope] }, orderBy: { orderDate: "desc" }, take: 100 }) : null,
     db.crmFile.findMany({
       where: { customerId: id },
       orderBy: { createdAt: "desc" },
@@ -145,7 +147,7 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
         memories && (
           <CustomerMemories
             customerId={id}
-            canEdit={found.access.view}
+            canEdit={access.edit}
             items={memories.map((m) => ({ ...m, kind: m.kind as CustomerMemory["kind"], content: m.content === m.title ? "" : m.content }))}
           />
         )

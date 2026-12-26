@@ -11,6 +11,7 @@ import { testMailConfig } from "@/server/mail/client";
 import { sendMail } from "@/server/mail/send";
 import { markManySeenOnServer, markSeenOnServer, moveToInboxOnServer, syncMailAccount } from "@/server/mail/sync";
 import { MAX_ATTACHMENT_BYTES, asAttachments, readAttachment, type MailAddress } from "@/server/mail/store";
+import { internalAddresses } from "@/server/mail/archive";
 import { AiError, aiConfigured, aiJson, analyzeMail } from "@/server/ai";
 import { googleTranslateMany } from "@/server/translate";
 import { getCustomerForUser, logActivity } from "@/server/customers";
@@ -371,7 +372,15 @@ export async function linkMailAction(id: string, customerId: string): Promise<Ac
   const found = await getCustomerForUser(user, customerId);
   if (!found?.access.edit) return denied("只能归档到你负责的客户");
 
-  const other = m.folder === "INBOX" ? { address: m.fromAddr, name: m.fromName } : ((m.toList as MailAddress[])[0] ?? null);
+  const internal = await internalAddresses(user.tenantId);
+  // INBOX 与 JUNK（垃圾箱）均为来信，取发件人；仅 SENT 取收件人/抄送里的第一个外部地址，绝不绑定本公司内部邮箱
+  const pickExternal = (list: MailAddress[]) => list.find((a) => a.address && !internal.has(a.address.toLowerCase())) ?? null;
+  const other =
+    m.folder !== "SENT"
+      ? m.fromAddr && !internal.has(m.fromAddr.toLowerCase())
+        ? { address: m.fromAddr, name: m.fromName }
+        : null
+      : pickExternal([...((m.toList as MailAddress[]) ?? []), ...((m.ccList as MailAddress[]) ?? [])]);
   let contactId: string | null = null;
   if (other?.address) {
     const db = tenantDb(user.tenantId);

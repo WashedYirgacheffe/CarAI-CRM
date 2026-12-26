@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import { toast } from "sonner";
 import {
   Archive,
@@ -201,6 +201,27 @@ function fmtFileSize(bytes: number | null | undefined) {
 
 // 内存头像缓存，避免列表重渲染重复请求本地 head_image.db
 const localAvatarCache = new Map<string, string | null>();
+const noopSubscribe = () => () => {};
+let cachedDesktopInfo: { version: string; platform: string } | null | undefined;
+function getClientDesktopApp(): { version: string; platform: string } | null {
+  if (typeof window === "undefined") return null;
+  if (cachedDesktopInfo !== undefined) return cachedDesktopInfo;
+  const desk = window.chechedesktop;
+  const uaMatch = /CheCheCRMDesktop\/([^\s]+)/.exec(navigator.userAgent);
+  if (!desk && !uaMatch) {
+    cachedDesktopInfo = null;
+    return null;
+  }
+  const inferredPlatform =
+    desk?.platform || (navigator.userAgent.includes("Windows") ? "win32" : navigator.userAgent.includes("Mac") ? "darwin" : "desktop");
+  cachedDesktopInfo = { version: desk?.version || uaMatch?.[1] || "", platform: inferredPlatform };
+  return cachedDesktopInfo;
+}
+function getClientDesktopBridge(): DesktopWechatBridge | null {
+  if (typeof window === "undefined") return null;
+  return window.chechedesktop?.wechat ?? null;
+}
+const getServerNull = () => null;
 
 function WxAvatar({
   src,
@@ -217,24 +238,16 @@ function WxAvatar({
   bridge?: DesktopWechatBridge | null;
   sizeClass?: string;
 }) {
-  const [imgSrc, setImgSrc] = useState<string | null>(src || null);
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [fetched, setFetched] = useState<{ key: string; url: string | null } | null>(null);
+
+  const primarySrc = src && failedSrc !== src ? src : null;
+  const cachedLocal = wxKey && localAvatarCache.has(wxKey) ? localAvatarCache.get(wxKey) ?? null : null;
+  const localSrc = cachedLocal ?? (fetched && fetched.key === wxKey ? fetched.url : null);
+  const activeSrc = primarySrc || (localSrc && failedSrc !== localSrc ? localSrc : null);
 
   useEffect(() => {
-    setImgSrc(src || null);
-    setFailed(false);
-  }, [src, wxKey]);
-
-  useEffect(() => {
-    if ((imgSrc && !failed) || !wxKey || !bridge?.loadAvatar) return;
-    if (localAvatarCache.has(wxKey)) {
-      const hit = localAvatarCache.get(wxKey);
-      if (hit) {
-        setImgSrc(hit);
-        setFailed(false);
-      }
-      return;
-    }
+    if (primarySrc || !wxKey || !bridge?.loadAvatar || localAvatarCache.has(wxKey)) return;
     let cancelled = false;
     bridge
       .loadAvatar(wxKey)
@@ -242,25 +255,22 @@ function WxAvatar({
         if (cancelled) return;
         const url = res.ok && res.dataUrl ? res.dataUrl : null;
         localAvatarCache.set(wxKey, url);
-        if (url) {
-          setImgSrc(url);
-          setFailed(false);
-        }
+        setFetched({ key: wxKey, url });
       })
       .catch(() => null);
     return () => {
       cancelled = true;
     };
-  }, [imgSrc, failed, wxKey, bridge]);
+  }, [primarySrc, wxKey, bridge]);
 
-  if (imgSrc && !failed) {
+  if (activeSrc) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={imgSrc}
+        src={activeSrc}
         alt={label}
         referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
+        onError={() => setFailedSrc(activeSrc)}
         className={cn(sizeClass, "shrink-0 rounded-full object-cover ring-1 ring-border/50")}
       />
     );
@@ -287,38 +297,37 @@ function WxImageBubble({
   fallbackText: string;
   bridge: DesktopWechatBridge | null;
 }) {
-  const [dataUrl, setDataUrl] = useState<string | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
-  const [reason, setReason] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  const [result, setResult] = useState<{ key: string; dataUrl: string | null; reason: string | null } | null>(null);
   const md5 = typeof mediaMeta?.md5 === "string" ? mediaMeta.md5 : typeof mediaMeta?.thumbMd5 === "string" ? mediaMeta.thumbMd5 : "";
+  const reqKey = md5 ? `${md5}:${retryTick}` : "";
+  const canLoad = !!(bridge?.loadMedia && mediaMeta && md5);
+  const settled = result?.key === reqKey ? result : null;
+  const dataUrl = settled?.dataUrl ?? null;
+  const reason = settled?.reason ?? null;
+  const state: "idle" | "loading" | "error" = !canLoad ? "idle" : !settled ? "loading" : dataUrl ? "idle" : "error";
 
-  const load = () => {
+  useEffect(() => {
     if (!bridge?.loadMedia || !mediaMeta || !md5) return;
-    setState("loading");
-    setReason(null);
+    let cancelled = false;
     bridge
       .loadMedia(mediaMeta)
       .then((res) => {
+        if (cancelled) return;
         if (res.ok && res.dataUrl) {
-          setDataUrl(res.dataUrl);
-          setState("idle");
+          setResult({ key: reqKey, dataUrl: res.dataUrl, reason: null });
         } else {
-          setReason(res.reason || "error");
-          setState("error");
+          setResult({ key: reqKey, dataUrl: null, reason: res.reason || "error" });
         }
       })
       .catch(() => {
-        setReason("error");
-        setState("error");
+        if (!cancelled) setResult({ key: reqKey, dataUrl: null, reason: "error" });
       });
-  };
-
-  useEffect(() => {
-    if (bridge?.loadMedia && mediaMeta && md5) {
-      load();
-    }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, md5]);
+  }, [bridge, reqKey]);
 
   if (dataUrl) {
     return (
@@ -349,7 +358,7 @@ function WxImageBubble({
             : fallbackText || "[图片]"}
       </span>
       {bridge?.loadMedia && md5 && state === "error" && (
-        <button type="button" onClick={load} className="shrink-0 underline opacity-80 hover:opacity-100">
+        <button type="button" onClick={() => setRetryTick((n) => n + 1)} className="shrink-0 underline opacity-80 hover:opacity-100">
           重试
         </button>
       )}
@@ -364,21 +373,27 @@ function WxVideoBubble({
   mediaMeta: Record<string, unknown> | null;
   bridge: DesktopWechatBridge | null;
 }) {
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{ key: string; thumbUrl: string | null } | null>(null);
   const md5 = typeof mediaMeta?.md5 === "string" ? mediaMeta.md5 : "";
   const duration = typeof mediaMeta?.duration === "number" && mediaMeta.duration > 0 ? mediaMeta.duration : 0;
+  const canLoad = !!(bridge?.loadMedia && mediaMeta && md5);
+  const thumbUrl = result?.key === md5 ? result.thumbUrl : null;
+  const loading = canLoad && result?.key !== md5;
 
   useEffect(() => {
     if (!bridge?.loadMedia || !mediaMeta || !md5) return;
-    setLoading(true);
+    let cancelled = false;
     bridge
       .loadMedia(mediaMeta)
       .then((res) => {
-        if (res.ok && res.dataUrl) setThumbUrl(res.dataUrl);
+        if (!cancelled) setResult({ key: md5, thumbUrl: res.ok && res.dataUrl ? res.dataUrl : null });
       })
-      .catch(() => null)
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (!cancelled) setResult({ key: md5, thumbUrl: null });
+      });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge, md5]);
 
@@ -504,8 +519,8 @@ export function WechatWorkspace({
   const [aiLoading, setAiLoading] = useState(false);
 
   // 桌面端本地桥接状态（精确区分：新版桌面端≥0.2.6 / 旧版桌面端需升级 / 普通浏览器）
-  const [desktopApp, setDesktopApp] = useState<{ version: string; platform: string } | null>(null);
-  const [desktopBridge, setDesktopBridge] = useState<DesktopWechatBridge | null>(null);
+  const desktopApp = useSyncExternalStore(noopSubscribe, getClientDesktopApp, getServerNull);
+  const desktopBridge = useSyncExternalStore(noopSubscribe, getClientDesktopBridge, getServerNull);
   const [bridgeStatus, setBridgeStatus] = useState<Awaited<ReturnType<DesktopWechatBridge["getStatus"]>> | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
 
@@ -519,7 +534,15 @@ export function WechatWorkspace({
   const [importOpen, setImportOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [pasteDefaultFromMe, setPasteDefaultFromMe] = useState(false);
-  const [pastePreview, setPastePreview] = useState<ParsedWechatLine[]>([]);
+  const [pasteFlipped, setPasteFlipped] = useState<Set<number>>(() => new Set());
+  const pastePreview: ParsedWechatLine[] = useMemo(() => {
+    if (!pasteText.trim()) return [];
+    return parsePastedWechatLog(pasteText, {
+      myName: account.name,
+      peerName: activeChat?.remark || activeChat?.name || null,
+      defaultFromMe: pasteDefaultFromMe,
+    }).map((row, idx) => (pasteFlipped.has(idx) ? { ...row, fromMe: !row.fromMe } : row));
+  }, [pasteText, pasteDefaultFromMe, pasteFlipped, account.name, activeChat?.remark, activeChat?.name]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncMode, setSyncMode] = useState<"whitelist" | "all">(account.syncMode);
@@ -583,53 +606,28 @@ export function WechatWorkspace({
   const msgEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const desk = window.chechedesktop;
-    const uaMatch = /CheCheCRMDesktop\/([^\s]+)/.exec(navigator.userAgent);
-    if (desk || uaMatch) {
-      const inferredPlatform =
-        desk?.platform || (navigator.userAgent.includes("Windows") ? "win32" : navigator.userAgent.includes("Mac") ? "darwin" : "desktop");
-      setDesktopApp({
-        version: desk?.version || uaMatch?.[1] || "",
-        platform: inferredPlatform,
-      });
-    }
-    const bridge = desk?.wechat;
-    if (bridge) {
-      setDesktopBridge(bridge);
-      bridge
-        .getStatus()
-        .then((s) => {
-          setBridgeStatus(s);
-          if (s.chatlogUrl) setChatlogUrl(s.chatlogUrl);
-          if (s.decryptedDir) setDecryptedDir(s.decryptedDir);
-          if (s.syncIntervalSec) setSyncIntervalSec(s.syncIntervalSec);
-          setLocalAutoSync(s.autoSync);
-        })
-        .catch(() => null);
-      // 监听桌面端推送的新消息/已发出回执，自动静默刷新列表与聊天内容
-      const unsub = bridge.onSynced?.(() => {
-        router.refresh();
-      });
-      return () => {
-        unsub?.();
-      };
-    }
-  }, [router]);
-
-  useEffect(() => {
-    if (!pasteText.trim()) {
-      setPastePreview([]);
-      return;
-    }
-    setPastePreview(
-      parsePastedWechatLog(pasteText, {
-        myName: account.name,
-        peerName: activeChat?.remark || activeChat?.name || null,
-        defaultFromMe: pasteDefaultFromMe,
-      }),
-    );
-  }, [pasteText, pasteDefaultFromMe, account.name, activeChat?.remark, activeChat?.name]);
+    if (!desktopBridge) return;
+    let cancelled = false;
+    desktopBridge
+      .getStatus()
+      .then((s) => {
+        if (cancelled) return;
+        setBridgeStatus(s);
+        if (s.chatlogUrl) setChatlogUrl(s.chatlogUrl);
+        if (s.decryptedDir) setDecryptedDir(s.decryptedDir);
+        if (s.syncIntervalSec) setSyncIntervalSec(s.syncIntervalSec);
+        setLocalAutoSync(s.autoSync);
+      })
+      .catch(() => null);
+    // 监听桌面端推送的新消息/已发出回执，自动静默刷新列表与聊天内容
+    const unsub = desktopBridge.onSynced?.(() => {
+      router.refresh();
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [desktopBridge, router]);
 
   useEffect(() => {
     msgEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -671,6 +669,9 @@ export function WechatWorkspace({
           searchKey = res.searchKey || anchor.key;
         }
         setDraft("");
+      } else {
+        // 重试失败/待确认消息时刷新为 STAGED，恢复自动回执匹配窗口
+        await confirmWechatMessageAction(messageId, "STAGED").catch(() => null);
       }
 
       if (desktopBridge) {
@@ -807,7 +808,7 @@ export function WechatWorkspace({
       }
       setImportOpen(false);
       setPasteText("");
-      setPastePreview([]);
+      setPasteFlipped(new Set());
       toast.success(`已归档 ${"inserted" in res ? res.inserted : 0} 条聊天记录`);
       router.refresh();
     });
@@ -1436,10 +1437,10 @@ export function WechatWorkspace({
                                 <span className="font-medium">查看</span>
                               </div>
                             </button>
-                          ) : linkMeta && typeof linkMeta.url === "string" ? (
-                            /* 4) 链接卡片 */
+                          ) : linkMeta && typeof linkMeta.url === "string" && /^https?:\/\//i.test(linkMeta.url.trim()) ? (
+                            /* 4) 链接卡片（仅放行 http/https 协议防止 XSS 或桌面端任意协议拉起） */
                             <a
-                              href={linkMeta.url}
+                              href={linkMeta.url.trim()}
                               target="_blank"
                               rel="noreferrer"
                               className="block w-full min-w-[180px] max-w-[280px] space-y-1 hover:opacity-90 md:min-w-[210px] md:max-w-[300px]"
@@ -1855,7 +1856,10 @@ export function WechatWorkspace({
               <input
                 type="checkbox"
                 checked={pasteDefaultFromMe}
-                onChange={(e) => setPasteDefaultFromMe(e.target.checked)}
+                onChange={(e) => {
+                  setPasteDefaultFromMe(e.target.checked);
+                  setPasteFlipped(new Set());
+                }}
                 className="size-3.5 accent-emerald-600"
               />
               若未识别出发言人（或双方同名），默认记为「我方发出」
@@ -1873,9 +1877,12 @@ export function WechatWorkspace({
                       <button
                         type="button"
                         onClick={() =>
-                          setPastePreview((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, fromMe: !row.fromMe } : row)),
-                          )
+                          setPasteFlipped((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(idx)) next.delete(idx);
+                            else next.add(idx);
+                            return next;
+                          })
                         }
                         className={cn(
                           "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",

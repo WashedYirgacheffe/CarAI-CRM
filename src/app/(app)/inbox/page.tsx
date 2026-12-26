@@ -77,7 +77,13 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
     ...(acc ? { accountId: acc } : {}),
     ...(manage && who ? { assigneeId: who === "-" ? null : who } : {}),
     ...(f === "unread" ? { unread: { gt: 0 } } : f === "unlinked" ? { customerId: null } : {}),
-    ...(q ? { OR: [{ peerName: contains }, { peerHandle: contains }, { lastText: contains }, { customer: { name: contains } }] } : {}),
+    ...(q
+      ? {
+          OR: reveal.ok
+            ? [{ peerName: contains }, { peerHandle: contains }, { lastText: contains }, { customer: { name: contains } }]
+            : [{ peerName: contains }, { customer: { name: contains } }],
+        }
+      : {}),
   };
   const waAccount = wa && (!ch || ch === "whatsapp") && !acc && !(manage && who) ? await prisma.waAccount.findUnique({ where: { userId: user.id } }) : null;
 

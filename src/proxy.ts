@@ -28,11 +28,6 @@ export function proxy(request: NextRequest) {
   );
   if (isPublic) return NextResponse.next();
 
-  // 允许 CLI / 外部 Agent 携带 Bearer cc_pat_ 访问任意 /api/* 路由，由各路由的 getCurrentUser() 严格鉴权
-  if (pathname.startsWith("/api/") && request.headers.get("authorization")?.startsWith("Bearer cc_pat_")) {
-    return NextResponse.next();
-  }
-
   if (!request.cookies.has("crm_session")) {
     const url = new URL("/login", request.url);
     if (pathname !== "/") url.searchParams.set("next", pathname + search);

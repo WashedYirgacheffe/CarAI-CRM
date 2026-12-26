@@ -35,23 +35,27 @@ export async function remindOverduePayments(log: (...a: unknown[]) => void = () 
         ownerId: true,
         customerId: true,
         customer: { select: { name: true } },
-        plans: { select: { id: true, label: true, amount: true, dueDate: true, remindedAt: true } },
+        plans: { orderBy: [{ dueDate: "asc" }, { sort: "asc" }], select: { id: true, label: true, amount: true, dueDate: true, remindedAt: true } },
       },
       take: 2000,
     });
     for (const o of orders) {
-      if (!o.ownerId || Number(o.paidAmount) >= Number(o.total)) continue;
+      let remainingCap = Math.round((Number(o.total) - Number(o.paidAmount)) * 100) / 100;
+      if (!o.ownerId || remainingCap <= 0) continue;
       const sched = allocatePlans(
         o.plans.map((p) => ({ id: p.id, label: p.label, amount: Number(p.amount), dueDate: p.dueDate })),
         Number(o.paidAmount),
         today,
       );
       for (const p of sched) {
-        if (p.state !== "overdue") continue;
+        if (p.due <= 0 || remainingCap <= 0) continue;
+        const cappedDue = Math.round(Math.min(p.due, remainingCap) * 100) / 100;
+        remainingCap = Math.round((remainingCap - cappedDue) * 100) / 100;
+        if (p.state !== "overdue" || cappedDue <= 0) continue;
         const plan = o.plans.find((x) => x.id === p.id)!;
         if (plan.remindedAt && now.getTime() - plan.remindedAt.getTime() < WEEK) continue;
         const taskTitle = `催款：${o.customer.name} 订单 ${o.no}「${p.label}」逾期 ${p.overdueDays} 天`;
-        const taskNote = `还欠 ${formatAmount(p.due, o.currency)}。确认客户是否已付款（要水单），已到账的到订单里登记收款。`;
+        const taskNote = `还欠 ${formatAmount(cappedDue, o.currency)}。确认客户是否已付款（要水单），已到账的到订单里登记收款。`;
         const [task] = await prisma.$transaction([
           prisma.task.create({
             data: {

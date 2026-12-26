@@ -19,6 +19,7 @@ export async function POST(req: Request) {
   if (req.headers.get("x-cheche-desktop") !== "1") return Response.json({ error: "只能从桌面软件配对" }, { status: 400 });
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "未登录" }, { status: 401 });
+  if (user.apiToken) return Response.json({ error: "请使用网页登录会话配对桌面软件" }, { status: 403 });
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "参数不对" }, { status: 400 });
   const { deviceId, token } = await pairDevice({ tenantId: user.tenantId, userId: user.id, ...parsed.data });

@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/crm/bits";
 import { InfoGrid, ItemsCard, moneyOf, viewItems } from "@/components/crm/doc-view";
 import { can, requireUser } from "@/server/auth";
-import { getOrderForUser } from "@/server/documents";
+import { canEditOrderRecord, getOrderForUser } from "@/server/documents";
 import { formatDate, formatDateTime, toLocalInput } from "@/lib/crm";
 import { dateInput, orderStatus, approvalStatus } from "@/lib/docs";
 import { OrderActions } from "./order-actions";
@@ -29,6 +29,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const tz = user.timezone;
   const st = orderStatus(o.status);
   const canEdit = can(user, "order.edit");
+  const canEditDoc = await canEditOrderRecord(user, o);
   const [members, files] = await Promise.all([
     tenantDb(user.tenantId).user.findMany({ select: { id: true, name: true } }),
     canEdit
@@ -72,7 +73,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <QuickReminder tz={tz} context="order" customerId={o.customerId} link={`/orders/${o.id}`} subject={`订单 ${o.no}`} />
-          <OrderActions id={o.id} no={o.no} status={o.status} perms={{ edit: canEdit, delete: can(user, "order.delete") }} />
+          <OrderActions id={o.id} no={o.no} status={o.status} perms={{ edit: canEditDoc, delete: can(user, "order.delete") }} />
         </div>
       </div>
 
@@ -114,6 +115,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               no: p.no,
               amount: p.amount.toString(),
               fee: p.fee?.toString() ?? null,
+              feeAbsorbed: p.feeAbsorbed,
               payer: p.payer,
               receivedAt: toLocalInput(p.receivedAt, tz, false),
               method: p.method,

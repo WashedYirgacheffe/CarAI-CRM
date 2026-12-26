@@ -21,6 +21,7 @@ type Payment = {
   no: string | null;
   amount: string;
   fee: string | null;
+  feeAbsorbed?: boolean;
   payer: string | null;
   receivedAt: string;
   method: string | null;
@@ -195,6 +196,10 @@ export function PaymentsCard({
                 <FieldErrors state={state} name="fee" />
               </Field>
             </div>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
+              <input type="checkbox" name="feeAbsorbed" className="size-3.5 accent-primary" />
+              <span>手续费由我方承担/核销（自动抵减应收余额，不再挂欠款催收）</span>
+            </label>
             <Field>
               <FieldLabel htmlFor="pay-payer">付款方（和买方不同时填）</FieldLabel>
               <Input id="pay-payer" name="payer" placeholder="如：代付公司名称" />
@@ -234,7 +239,12 @@ export function PaymentsCard({
                 <div className="min-w-0 flex-1">
                   <p className="font-medium tabular-nums">
                     {formatAmount(p.amount, currency)}
-                    {p.fee && Number(p.fee) > 0 && <span className="ml-1.5 text-xs font-normal text-muted-foreground">手续费 {formatAmount(p.fee)}</span>}
+                    {p.fee && Number(p.fee) > 0 && (
+                      <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                        手续费 {formatAmount(p.fee)}
+                        {p.feeAbsorbed ? "（已核销）" : ""}
+                      </span>
+                    )}
                   </p>
                   <p className="truncate text-xs text-muted-foreground">
                     <span className="tabular-nums">{p.receivedAt}</span>

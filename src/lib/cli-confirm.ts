@@ -2,6 +2,16 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 const PREFIX = "cc_cfm_";
 const DEFAULT_TTL_MS = 5 * 60_000; // 5 分钟有效
+const CONSUMED_TOKENS = new Map<string, number>();
+
+function markTokenConsumed(tokenHash: string, exp: number, now: number) {
+  CONSUMED_TOKENS.set(tokenHash, exp);
+  if (CONSUMED_TOKENS.size > 2000) {
+    for (const [k, v] of CONSUMED_TOKENS) {
+      if (v <= now) CONSUMED_TOKENS.delete(k);
+    }
+  }
+}
 
 export const OUTWARD_ACTION_KINDS = new Set<string>([
   "send_email",
@@ -59,7 +69,7 @@ export function issueConfirmToken(
 export function verifyConfirmToken(
   token: string | null | undefined,
   expected: { userId: string; kind: string; params: Record<string, string> },
-  opts?: { secret?: string; now?: number },
+  opts?: { secret?: string; now?: number; consume?: boolean },
 ): { ok: true } | { ok: false; reason: string } {
   const raw = (token ?? "").trim();
   if (!raw.startsWith(PREFIX)) return { ok: false, reason: "确认令牌格式无效" };
@@ -86,6 +96,14 @@ export function verifyConfirmToken(
   if (parsed.k !== expected.kind) return { ok: false, reason: "确认令牌与当前操作类型不匹配" };
   if (parsed.h !== hashActionParams(expected.params)) {
     return { ok: false, reason: "操作参数与预演内容不一致，请重新预演并确认" };
+  }
+  if (opts?.consume) {
+    const tokenHash = createHash("sha256").update(raw).digest("hex");
+    const prevExp = CONSUMED_TOKENS.get(tokenHash);
+    if (prevExp && prevExp > now) {
+      return { ok: false, reason: "该确认令牌已使用过，请重新预演并获取新的确认令牌" };
+    }
+    markTokenConsumed(tokenHash, parsed.exp, now);
   }
   return { ok: true };
 }

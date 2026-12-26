@@ -101,12 +101,34 @@ export async function webSearch(query: string, opts: { lang?: string } = {}): Pr
 
 // ── 读网页 ──
 
-function privateIp(ip: string): boolean {
+export function privateIp(ip: string): boolean {
   if (isIP(ip) === 6) {
     const v = ip.toLowerCase();
-    if (v === "::1" || v === "::" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80")) return true;
-    const m = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    return m ? privateIp(m[1]) : false;
+    // 回环、未指定、ULA (fc00::/7)、链路本地 (fe80::/10: fe80–febf)、组播 (ff00::/8)、丢弃前缀 (100::/64)
+    if (
+      v === "::1" ||
+      v === "::" ||
+      v.startsWith("fc") ||
+      v.startsWith("fd") ||
+      /^fe[89ab]/i.test(v) ||
+      v.startsWith("ff") ||
+      v.startsWith("100:")
+    ) {
+      return true;
+    }
+    // IPv4-mapped IPv6：点分十进制形式 ::ffff:127.0.0.1
+    const dec = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (dec) return privateIp(dec[1]);
+    // IPv4-mapped IPv6：Node URL 规范化后的十六进制形式 ::ffff:7f00:1 / ::ffff:a9fe:a9fe
+    const hex = v.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hex) {
+      const hi = parseInt(hex[1], 16);
+      const lo = parseInt(hex[2], 16);
+      return privateIp(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 与本地翻译前缀 64:ff9b:1::/48
+    if (v.startsWith("64:ff9b:")) return true;
+    return false;
   }
   const [a, b] = ip.split(".").map(Number);
   return (
@@ -121,6 +143,20 @@ function privateIp(ip: string): boolean {
     (a === 198 && (b === 18 || b === 19) && process.env.NODE_ENV === "production") ||
     a >= 224
   );
+}
+
+/** 校验主机名 / IP 不是本机、内网、保留或云元数据地址（防 SSRF） */
+export async function assertPublicHost(rawHost: string) {
+  const host = rawHost.trim().replace(/^\[|\]$/g, "");
+  if (!host) throw new Error("服务器地址不能为空");
+  if (/^(localhost|.*\.local|.*\.internal)$/i.test(host)) throw new Error("不能使用本机或内网地址");
+  if (isIP(host)) {
+    if (privateIp(host)) throw new Error("不能使用内网或保留 IP 地址");
+    return;
+  }
+  const addrs = await lookup(host, { all: true }).catch(() => []);
+  if (!addrs.length) return; // 让后续连接步骤报标准 DNS 找不到错误
+  if (addrs.some((r) => privateIp(r.address))) throw new Error("服务器域名解析到了内网地址，已拒绝连接");
 }
 
 async function assertPublic(u: URL) {

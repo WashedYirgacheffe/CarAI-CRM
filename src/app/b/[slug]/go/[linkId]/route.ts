@@ -12,5 +12,11 @@ export async function GET(_req: NextRequest, ctx: RouteContext<"/b/[slug]/go/[li
     UPDATE "BioPage"
     SET "clicks" = jsonb_set("clicks", ARRAY[${linkId}]::text[], to_jsonb(COALESCE(("clicks"->>${linkId})::int, 0) + 1))
     WHERE "id" = ${page.id}`.catch(() => {});
-  return new Response(null, { status: 302, headers: { location: link.url, "cache-control": "no-store" } });
+  let targetLocation: string;
+  try {
+    targetLocation = /^https?:/i.test(link.url) ? new URL(link.url).toString() : encodeURI(link.url);
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+  return new Response(null, { status: 302, headers: { location: targetLocation, "cache-control": "no-store" } });
 }

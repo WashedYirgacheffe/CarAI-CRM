@@ -12,13 +12,14 @@ export async function POST(req: Request, ctx: RouteContext<"/api/matrix/runner/j
   const { tenantId, runnerId } = caller;
   const { id } = await ctx.params;
 
-  // 取消状态每 2 秒查一次库
-  let cached = statusCache.get(id);
+  // 取消状态每 2 秒查一次库（缓存键绑定 tenantId + runnerId，防止跨租户命中缓存窃取击键）
+  const cacheKey = `${tenantId}:${runnerId}:${id}`;
+  let cached = statusCache.get(cacheKey);
   if (!cached || Date.now() - cached.at > 2000) {
     const job = await prisma.matrixJob.findFirst({ where: { id, tenantId, runner: runnerId }, select: { status: true } });
     if (!job) return Response.json({ error: "任务不存在" }, { status: 404 });
     cached = { at: Date.now(), canceled: job.status === "canceled" };
-    statusCache.set(id, cached);
+    statusCache.set(cacheKey, cached);
     for (const [k, v] of statusCache) if (Date.now() - v.at > 60_000) statusCache.delete(k);
   }
 

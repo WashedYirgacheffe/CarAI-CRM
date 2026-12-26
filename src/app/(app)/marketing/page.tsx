@@ -23,7 +23,7 @@ export default async function MarketingPage() {
   const scope = await scopeOwnerIds(user);
   const since = daysAgo(30);
 
-  const [sequences, accounts, oneToOne] = await Promise.all([
+  const [sequences, accounts, oneToOne, suppressionCount] = await Promise.all([
     prisma.mailSequence.findMany({
       where: { tenantId: user.tenantId, ...(scope ? { ownerId: { in: scope } } : {}) },
       orderBy: { updatedAt: "desc" },
@@ -42,6 +42,7 @@ export default async function MarketingPage() {
       },
       select: { openCount: true, clickCount: true },
     }),
+    prisma.mailSuppression.count({ where: { tenantId: user.tenantId } }),
   ]);
   const stats = await sequenceStats(
     user.tenantId,
@@ -62,21 +63,30 @@ export default async function MarketingPage() {
   );
   const oneOpened = oneToOne.filter((m) => m.openCount > 0).length;
 
-  const newButton = accounts ? (
-    <Button asChild>
-      <Link href="/marketing/new">
-        <Plus /> 新建序列
-      </Link>
-    </Button>
-  ) : (
-    <Button variant="outline" asChild>
-      <Link href="/settings/mailboxes">先绑定邮箱</Link>
-    </Button>
+  const headerActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="outline" asChild>
+        <Link href="/marketing/suppressions">
+          黑名单管理{suppressionCount > 0 ? ` (${suppressionCount})` : ""}
+        </Link>
+      </Button>
+      {accounts ? (
+        <Button asChild>
+          <Link href="/marketing/new">
+            <Plus /> 新建序列
+          </Link>
+        </Button>
+      ) : (
+        <Button variant="outline" asChild>
+          <Link href="/settings/mailboxes">先绑定邮箱</Link>
+        </Button>
+      )}
+    </div>
   );
 
   return (
     <>
-      <PageHeader title="邮件营销" description="按节奏自动发送开发信与跟进邮件，客户回复或退订时自动停止" actions={newButton} />
+      <PageHeader title="邮件营销" description="按节奏自动发送开发信与跟进邮件，客户回复或退订时自动停止" actions={headerActions} />
 
       <InsightRow>
         <InsightCard

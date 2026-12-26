@@ -49,26 +49,59 @@ export async function listThreads(user: CurrentUser) {
   return rows.map((r) => ({ id: r.id, turns: r.turns, at: r.updatedAt.getTime() }));
 }
 
+function turnSig(t: RawTurn | undefined): string {
+  return `${t?.role ?? ""}:${(t?.text ?? "").slice(0, 120)}`;
+}
+
+/** 计算新旧 turns 列表之间头部滑出（被截断）了多少轮，避免达到窗口上限后 summaryUpTo 停滞 */
+function computeLeadingDrop(prev: RawTurn[], next: RawTurn[]): number {
+  if (!prev.length || !next.length) return 0;
+  const maxShift = Math.min(prev.length, MAX_TURNS);
+  const nextFirst = turnSig(next[0]);
+  for (let shift = 0; shift < maxShift; shift++) {
+    if (turnSig(prev[shift]) !== nextFirst) continue;
+    const checkLen = Math.min(3, prev.length - shift, next.length);
+    let match = true;
+    for (let k = 1; k < checkLen; k++) {
+      if (turnSig(prev[shift + k]) !== turnSig(next[k])) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return shift;
+  }
+  return 0;
+}
+
 export async function saveThread(user: CurrentUser, id: string, turns: unknown[]) {
   const kept = shrink(turns);
   if (!kept) return { error: "对话太大，没有同步" };
   const first = (kept as RawTurn[]).find((t) => t.role === "user")?.text ?? "";
   const title = first.replace(/\s+/g, " ").slice(0, 40) || "新对话";
   const db = tenantDb(user.tenantId);
-  const own = await db.aiThread.findFirst({ where: { id }, select: { userId: true, summaryUpTo: true } });
+  const own = await db.aiThread.findFirst({ where: { id }, select: { userId: true, turns: true, summaryUpTo: true } });
   if (own && own.userId !== user.id) return { error: "无权访问" };
   const json = kept as Prisma.InputJsonValue;
-  if (own) await db.aiThread.updateMany({ where: { id, userId: user.id }, data: { turns: json, title } });
-  else
+  let nextSummaryUpTo = own?.summaryUpTo ?? 0;
+  if (own) {
+    const prevTurns = (Array.isArray(own.turns) ? own.turns : []) as RawTurn[];
+    const dropped = computeLeadingDrop(prevTurns, kept as RawTurn[]);
+    nextSummaryUpTo = Math.min(kept.length, Math.max(0, own.summaryUpTo - dropped));
+    await db.aiThread.updateMany({
+      where: { id, userId: user.id },
+      data: { turns: json, title, ...(nextSummaryUpTo !== own.summaryUpTo ? { summaryUpTo: nextSummaryUpTo } : {}) },
+    });
+  } else {
     await db.aiThread.create({ data: { id, tenantId: user.tenantId, userId: user.id, turns: json, title } }).catch(async (e: { code?: string }) => {
       // 同一段对话的两次保存同时到达：后到的改成更新
       if (e?.code !== "P2002") throw e;
       await db.aiThread.updateMany({ where: { id, userId: user.id }, data: { turns: json, title } });
     });
+  }
   // 超出的旧对话删掉
   const extra = await db.aiThread.findMany({ where: { userId: user.id }, orderBy: { updatedAt: "desc" }, skip: MAX_THREADS, select: { id: true } });
   if (extra.length) await db.aiThread.deleteMany({ where: { id: { in: extra.map((x) => x.id) } } });
-  return { ok: true as const, needsCompact: kept.length - KEEP - (own?.summaryUpTo ?? 0) >= COMPACT_AFTER };
+  return { ok: true as const, needsCompact: kept.length - KEEP - nextSummaryUpTo >= COMPACT_AFTER };
 }
 
 export async function deleteThread(user: CurrentUser, id: string) {

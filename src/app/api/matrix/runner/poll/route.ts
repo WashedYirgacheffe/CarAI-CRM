@@ -24,25 +24,36 @@ const Body = z.object({
 export async function POST(req: Request) {
   const auth = await runnerAuth(req);
   if (!auth) return Response.json({ error: "令牌无效" }, { status: 401 });
-  const { tenantId, device } = auth;
+  const { tenantId, device, kind } = auth;
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "参数不对" }, { status: 400 });
   const { host, version, running, free, note } = parsed.data;
-  // 桌面软件的运行器 id 由设备决定，不信任客户端传的
-  const runnerId = device ? deviceRunnerId(device.id) : parsed.data.runnerId;
-  if (!device && runnerId.startsWith("dev-")) return Response.json({ error: "参数不对" }, { status: 400 });
+  // 桌面软件与云端运行器的 id 由服务端决定，命令行运行器禁止伪造 dev-/cloud- 前缀或跨租户覆写
+  const runnerId =
+    kind === "device" && device
+      ? deviceRunnerId(device.id)
+      : kind === "cloud"
+        ? `cloud-${tenantId}`
+        : parsed.data.runnerId;
+  if (kind === "cli" && (runnerId.startsWith("dev-") || runnerId.startsWith("cloud-"))) {
+    return Response.json({ error: "参数不对" }, { status: 400 });
+  }
   if (device) await prisma.matrixDevice.update({ where: { id: device.id }, data: { lastSeenAt: new Date(), appVersion: version, statusNote: note || null } });
 
+  const existingRunner = await prisma.matrixRunner.findUnique({ where: { id: runnerId }, select: { tenantId: true, lastSeenAt: true } });
+  if (existingRunner && existingRunner.tenantId !== tenantId) {
+    return Response.json({ error: "运行器标识已被占用" }, { status: 403 });
+  }
+
   // 云端运行器按心跳间隔累计运行时长
-  if (runnerId.startsWith("cloud-")) {
-    const prev = await prisma.matrixRunner.findUnique({ where: { id: runnerId }, select: { lastSeenAt: true } });
-    if (prev) await addCloudUsage(tenantId, (Date.now() - prev.lastSeenAt.getTime()) / 1000);
+  if (kind === "cloud" && existingRunner) {
+    await addCloudUsage(tenantId, (Date.now() - existingRunner.lastSeenAt.getTime()) / 1000);
   }
 
   await prisma.matrixRunner.upsert({
     where: { id: runnerId },
     create: { id: runnerId, tenantId, host, version, busy: running.length },
-    update: { tenantId, host, version, busy: running.length, lastSeenAt: new Date() },
+    update: { host, version, busy: running.length, lastSeenAt: new Date() },
   });
 
   // 运行器丢了的任务（重启 / 崩溃）
@@ -61,7 +72,7 @@ export async function POST(req: Request) {
   }
 
   const canceled = running.length
-    ? (await prisma.matrixJob.findMany({ where: { id: { in: running }, status: "canceled" }, select: { id: true } })).map((j) => j.id)
+    ? (await prisma.matrixJob.findMany({ where: { tenantId, id: { in: running }, status: "canceled" }, select: { id: true } })).map((j) => j.id)
     : [];
 
   if (free <= 0) return Response.json({ canceled, job: null });
@@ -92,10 +103,13 @@ export async function POST(req: Request) {
 
   const account = await prisma.matrixAccount.findUnique({ where: { id: next.accountId }, include: { proxy: true } });
   if (!account || !account.proxy) {
+    const err = account ? "账号没有绑定代理" : "账号已删除";
     await prisma.matrixJob.update({
       where: { id: next.id },
-      data: { status: "failed", error: account ? "账号没有绑定代理" : "账号已删除", finishedAt: new Date() },
+      data: { status: "failed", error: err, finishedAt: new Date() },
     });
+    if (next.kind === "login") await prisma.matrixAccount.updateMany({ where: { id: next.accountId, status: "pending" }, data: { status: "new" } });
+    if (next.kind === "reply") await settleReplies(next.accountId, [], err, { failQueued: true });
     return Response.json({ canceled, job: null });
   }
   // 回复任务：领走时才取这个账号所有待发的消息
@@ -118,6 +132,19 @@ export async function POST(req: Request) {
     }
   }
 
+  let transferKey: string | undefined;
+  if (keyEnc) {
+    try {
+      transferKey = decryptSecret(keyEnc);
+    } catch {
+      await prisma.matrixJob.update({
+        where: { id: next.id },
+        data: { status: "failed", error: "迁移密钥解密失败，请重新发起迁移", finishedAt: new Date(), payload: {} },
+      });
+      return Response.json({ canceled, job: null });
+    }
+  }
+
   return Response.json({
     canceled,
     job: {
@@ -126,7 +153,7 @@ export async function POST(req: Request) {
       payload,
       ...(cookies ? { cookies } : {}),
       ...(replies ? { replies } : {}),
-      ...(keyEnc ? { transferKey: decryptSecret(keyEnc) } : {}),
+      ...(transferKey ? { transferKey } : {}),
       account: {
         id: account.id,
         platform: account.platform,

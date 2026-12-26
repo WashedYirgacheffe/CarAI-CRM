@@ -112,7 +112,7 @@ carcrm payments list --order-id <oid> --json
 carcrm payments add --order-id <oid> --amount 15000 --received-at 2026-12-23 --method "T/T" --json
 carcrm shipments list --order-id <oid> --json
 carcrm shipments save --order-id <oid> --mode sea --bl-no "MSCU123456" --etd 2026-12-28 --eta 2027-01-20 --json
-carcrm shipments status <shipmentId> --status IN_TRANSIT --note "已开船" --json
+carcrm shipments status <shipmentId> --status DEPARTED --note "已开船" --json
 carcrm products list --query "灯" --json
 carcrm products create --sku "LED-001" --name "车灯总成" --price 45 --currency USD --unit pcs --moq 50 --json
 carcrm products update <productId> --price 42 --json
@@ -133,11 +133,11 @@ carcrm inbox list --unread --json
 carcrm inbox reply <threadId> --text "Thanks for reaching out!" --translate --json      # 需二次确认
 carcrm marketing list --json
 carcrm tasks list --when today --json
-carcrm tasks create --title "跟进 Acme 样品反馈" --when tomorrow_morning --customer-id <cid> --json
+carcrm tasks create --title "跟进 Acme 样品反馈" --when tomorrow --customer-id <cid> --json
 carcrm tasks done <taskId> --json
 carcrm tasks snooze <taskId> --preset next_monday --json
 carcrm files list --customer-id <cid> --json
-carcrm files upload ./PI.pdf --customer-id <cid> --category pi --json
+carcrm files upload ./PI.pdf --customer-id <cid> --category PI --json
 carcrm files read --file-id <fid> --json
 carcrm docs list --json
 carcrm approvals list --status PENDING --json

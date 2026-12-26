@@ -22,7 +22,7 @@ export async function startCustomerResearchAction(customerId: string): Promise<A
   if (!found?.access.view) return { ok: false, message: "客户不存在" };
   const r = await startResearch({ tenantId: user.tenantId, userId: user.id, customerId });
   if ("error" in r) return { ok: false, message: r.error };
-  if (!r.reused) after(() => runResearch(r.id));
+  if (!r.reused) after(() => runResearch(r.id, { actor: user, canEditCustomer: found.access.edit }));
   return { ok: true, id: r.id, message: r.reused ? "已经在查了" : "开始穿透，大约 1～3 分钟" };
 }
 
