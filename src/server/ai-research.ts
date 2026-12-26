@@ -1,6 +1,8 @@
 import "server-only";
 import { resolveMx } from "node:dns/promises";
 import { prisma, tenantDb } from "@/server/db";
+import { can, type CurrentUser } from "@/server/auth";
+import { getCustomerForUser } from "@/server/customers";
 import { aiConfigured, aiJson, clip } from "@/server/ai";
 import { rememberOutside } from "@/server/ai-memory-core";
 import { fetchHtml, htmlToText, pageLinks, webSearch, type WebResult } from "@/server/web";
@@ -126,7 +128,10 @@ async function step(run: Run, key: string, state: ResearchStep["state"], note?: 
 }
 
 /** 跑完整个调查（1～3 分钟）。出错只记在记录上，不抛出 */
-export async function runResearch(id: string, hint: { website?: string } = {}) {
+export async function runResearch(
+  id: string,
+  hint: { website?: string; actor?: CurrentUser; canEditCustomer?: boolean } = {},
+) {
   const row = await prisma.aiResearch.findUnique({ where: { id } });
   if (!row || row.status !== "running") return;
   const run: Run = {
@@ -168,7 +173,7 @@ export async function runResearch(id: string, hint: { website?: string } = {}) {
         siteNote = await readSite(run);
       }
     }
-    if (run.found && run.pages.length) await saveFoundWebsite(run);
+    if (run.found && run.pages.length && hint.canEditCustomer !== false) await saveFoundWebsite(run);
     await step(
       run,
       "site",
@@ -212,7 +217,7 @@ export async function runResearch(id: string, hint: { website?: string } = {}) {
         finishedAt: new Date(),
       },
     });
-    if (run.customerId) await keepMemories(run, memories);
+    if (run.customerId && hint.canEditCustomer !== false) await keepMemories(run, memories);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[ai-research]", id, msg);
@@ -228,7 +233,11 @@ export async function runResearch(id: string, hint: { website?: string } = {}) {
 const DIRECTORY_SITES =
   /(linkedin|facebook|instagram|twitter|x\.com|youtube|tiktok|wikipedia|alibaba|aliexpress|made-in-china|globalsources|indiamart|tradeindia|yellowpages|dnb\.com|zoominfo|bloomberg|crunchbase|kompass|europages|opencorporates|panjiva|importyeti|volza|amazon|ebay|glassdoor|indeed|apollo\.io|rocketreach|signalhire|duckduckgo|bing\.com|google\.|bizapedia|manta\.com|buzzfile|bbb\.org|yelp|mapquest|chamberofcommerce|govtribe|zaubacorp|northdata|thomasnet|cbinsights|pitchbook|owler|craft\.co|datanyze|leadiq|lusha|contactout|tracxn|reddit|quora|medium\.com|pinterest|bizjournals|prnewswire|businesswire|globenewswire|yahoo|cylex|hotfrog|brownbook|trustpilot|walmart|dnb\.|companieshouse|find-and-update|corporationwiki|opengovus|bloomberg|reuters|forbes|sec\.gov|emis\.com|ensun|lead411|kompass|zaubacorp|tofler|fda\.report|npiregistry|npino|hipaaspace|medicaid|cms\.gov)/i;
 
-async function identify(run: Run, query: string, hint: { website?: string } = {}) {
+async function identify(
+  run: Run,
+  query: string,
+  hint: { website?: string; actor?: CurrentUser; canEditCustomer?: boolean } = {},
+) {
   const db = tenantDb(run.tenantId);
   let internal = "";
   if (run.customerId) {
@@ -239,16 +248,24 @@ async function identify(run: Run, query: string, hint: { website?: string } = {}
     run.country = c.country;
     run.website = c.website;
     run.domain = extractDomain(c.website) ?? c.domain ?? contacts.map((x) => extractDomain(x.email)).find(Boolean) ?? null;
-    internal = await internalDigest(run.tenantId, c.id);
+    internal = await internalDigest(run.tenantId, c.id, hint.actor);
   } else {
     const d = /@|\.[a-z]{2,}(\/|$)/i.test(query) ? extractDomain(query) : null;
     run.domain = d;
     run.company = d && !/\s/.test(query) ? d : query;
-    const hit = await db.customer.findFirst({
-      where: d ? { OR: [{ domain: d }, { website: { contains: d } }] } : { name: { equals: query, mode: "insensitive" } },
-      select: { id: true },
-    });
-    if (hit) internal = await internalDigest(run.tenantId, hit.id);
+    // 按名称/域名查内部往来时必须校验调用者的客户查看权限，严禁跨数据范围泄露他人私海客户订单/报价
+    if (hint.actor) {
+      const hit = await db.customer.findFirst({
+        where: d ? { OR: [{ domain: d }, { website: { contains: d } }] } : { name: { equals: query, mode: "insensitive" } },
+        select: { id: true },
+      });
+      if (hit) {
+        const found = await getCustomerForUser(hint.actor, hit.id);
+        if (found?.access.view) {
+          internal = await internalDigest(run.tenantId, hit.id, hint.actor);
+        }
+      }
+    }
   }
   // AI 助手已经搜到的官网
   const given = extractDomain(hint.website);
@@ -395,23 +412,27 @@ function tldCountry(domain: string) {
 }
 
 /** 我们和这家客户的往来概况 */
-async function internalDigest(tenantId: string, customerId: string) {
+async function internalDigest(tenantId: string, customerId: string, actor?: CurrentUser) {
   const db = tenantDb(tenantId);
   const tz = (await prisma.tenant.findUnique({ where: { id: tenantId }, select: { timezone: true } }))?.timezone ?? "Asia/Shanghai";
   const c = await db.customer.findFirst({ where: { id: customerId }, include: { status: { select: { name: true } } } });
   if (!c) return "";
+  const allowQuotes = !actor || can(actor, "quotation.view");
+  const allowOrders = !actor || can(actor, "order.view");
   const chats = await db.waChat.findMany({ where: { customerId }, select: { id: true } });
   const [recv, sent, wa, quotes, orders, mems, contacts] = await Promise.all([
-    db.mailMessage.count({ where: { customerId, folder: { not: "SENT" } } }),
+    db.mailMessage.count({ where: { customerId, folder: "INBOX" } }),
     db.mailMessage.count({ where: { customerId, folder: "SENT" } }),
     chats.length ? db.waMessage.count({ where: { chatId: { in: chats.map((x) => x.id) } } }) : 0,
-    db.quotation.findMany({
-      where: { customerId },
-      orderBy: { createdAt: "desc" },
-      take: 5,
-      include: { items: { take: 4, select: { name: true } } },
-    }),
-    db.order.findMany({ where: { customerId }, orderBy: { orderDate: "desc" }, take: 5 }),
+    allowQuotes
+      ? db.quotation.findMany({
+          where: { customerId },
+          orderBy: { createdAt: "desc" },
+          take: 5,
+          include: { items: { take: 4, select: { name: true } } },
+        })
+      : [],
+    allowOrders ? db.order.findMany({ where: { customerId }, orderBy: { orderDate: "desc" }, take: 5 }) : [],
     db.aiMemory.findMany({
       where: { customerId, status: "active" },
       orderBy: { updatedAt: "desc" },

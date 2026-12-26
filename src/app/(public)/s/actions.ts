@@ -5,6 +5,7 @@ import { prisma } from "@/server/db";
 import { logActivity } from "@/server/customers";
 import { readShareToken } from "@/server/share";
 import { evaluateLeadCandidate, normalizeLeadIntakeRules, resolveLeadOwnerId } from "@/lib/lead-rules";
+import { matchCountryCode } from "@/lib/crm";
 import { SHARE_FORMS, type ShareFormKind } from "./forms";
 
 export type SubmitState = { ok: boolean; message?: string };
@@ -29,10 +30,16 @@ export async function submitShareFormAction(kind: ShareFormKind, token: string, 
     if (v) values[f.name] = v;
   }
 
-  // 防刷：同一个链接 10 分钟内最多提交 3 次
+  // 防刷：同一个链接 10 分钟内最多提交 3 次（按表单归属会话标记计数，避免跳去 /leads 绕过限频）
   const link = `/whatsapp?chat=${chat.id}`;
+  const chatTag = `[chat:${chat.id}]`;
   const recent = await prisma.task.count({
-    where: { tenantId: chat.tenantId, link, kind: "form_submitted", createdAt: { gt: new Date(Date.now() - 10 * 60_000) } },
+    where: {
+      tenantId: chat.tenantId,
+      kind: "form_submitted",
+      createdAt: { gt: new Date(Date.now() - 10 * 60_000) },
+      OR: [{ link }, { note: { contains: chatTag } }],
+    },
   });
   if (recent >= 3) return { ok: false, message: "Too many submissions, please try again later." };
 
@@ -53,9 +60,11 @@ export async function submitShareFormAction(kind: ShareFormKind, token: string, 
   } else if (kind === "inquiry") {
     const tenant = await prisma.tenant.findUnique({ where: { id: chat.tenantId }, select: { leadIntakeRules: true } });
     const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
+    const parsedCountry = matchCountryCode(values.country);
     const verdict = evaluateLeadCandidate(rules, {
       channel: "form",
       email: values.email ?? null,
+      country: parsedCountry,
       body: lines.join("\n"),
     });
     if (verdict.allowed) {
@@ -67,7 +76,7 @@ export async function submitShareFormAction(kind: ShareFormKind, token: string, 
           companyName: values.company ?? null,
           email: values.email ?? null,
           whatsapp: chat.phone ? `+${chat.phone}` : null,
-          country: null,
+          country: parsedCountry,
           source: "WhatsApp 询价表单",
           products: values.products ?? null,
           inquiry: lines.join("\n"),
@@ -85,7 +94,7 @@ export async function submitShareFormAction(kind: ShareFormKind, token: string, 
       ownerId: chat.account.userId,
       customerId: chat.customerId,
       title: kind === "inquiry" ? `${who} 提交了询价表单，尽快报价` : `${who} 提交了收货信息，核对后安排单证`,
-      note: content.slice(0, 2000),
+      note: `${content.slice(0, 1940)}\n${chatTag}`,
       kind: "form_submitted",
       link: leadId ? `/leads?q=${encodeURIComponent(values.email ?? values.name ?? "")}` : link,
       dueAt: new Date(),

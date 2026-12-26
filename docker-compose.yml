@@ -13,12 +13,6 @@ services:
       interval: 5s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    volumes:
-      - redisdata:/data
-
   migrate:
     build: { context: ., target: migrate }
     environment:
@@ -32,16 +26,21 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://crm:${POSTGRES_PASSWORD}@postgres:5432/cheche_crm
-      REDIS_URL: redis://redis:6379
       UPLOAD_DIR: /data/uploads
       APP_SECRET: ${APP_SECRET:?请在 .env 中设置 APP_SECRET（openssl rand -hex 32，设定后不要再改）}
       # 邮件追踪像素、链接跳转、退订链接用的对外地址
       APP_URL: https://${APP_DOMAIN}
+      # 注册控制：默认仅首租户初始化或邀请码/管理员开户
+      ALLOW_PUBLIC_REGISTER: ${ALLOW_PUBLIC_REGISTER:-}
+      REGISTER_INVITE_CODE: ${REGISTER_INVITE_CODE:-}
       AI_BASE_URL: ${AI_BASE_URL:-https://moonup.dev}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-deepseek-v4.1-flash-1214}
       AI_MODEL_REFRESH_TIME: ${AI_MODEL_REFRESH_TIME:-04:00}
       AI_MODEL_AUTO_SYNC: ${AI_MODEL_AUTO_SYNC:-1}
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-}
       VOLC_ASR_APP_ID: ${VOLC_ASR_APP_ID:-}
       VOLC_ASR_ACCESS_TOKEN: ${VOLC_ASR_ACCESS_TOKEN:-}
       VOLC_ASR_RESOURCE_ID: ${VOLC_ASR_RESOURCE_ID:-}
@@ -51,8 +50,12 @@ services:
       OSS_BUCKET: ${OSS_BUCKET:-}
       OSS_REGION: ${OSS_REGION:-cn-hongkong}
       OSS_ENDPOINT: ${OSS_ENDPOINT:-}
+      OSS_PREFIX: ${OSS_PREFIX:-}
       OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}
       OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:support@caraicrm.com}
       # 社媒矩阵云端浏览器（Vercel Sandbox），不填就只用本地运行器
       VERCEL_TOKEN: ${VERCEL_TOKEN:-}
       VERCEL_TEAM_ID: ${VERCEL_TEAM_ID:-}
@@ -66,7 +69,6 @@ services:
       - "3000"
     depends_on:
       postgres: { condition: service_healthy }
-      redis: { condition: service_started }
 
   # 反向代理 + 自动 HTTPS（Let's Encrypt 证书自动申请、续期）
   caddy:
@@ -74,6 +76,7 @@ services:
     restart: unless-stopped
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?请在 .env 中设置 APP_DOMAIN（域名，已解析到本机）}
+      LANDING_DOMAIN: ${LANDING_DOMAIN:-}
     ports:
       - "80:80"
       - "443:443"
@@ -105,6 +108,9 @@ services:
       AI_MODEL: ${AI_MODEL:-deepseek-v4.1-flash-1214}
       AI_MODEL_REFRESH_TIME: ${AI_MODEL_REFRESH_TIME:-04:00}
       AI_MODEL_AUTO_SYNC: ${AI_MODEL_AUTO_SYNC:-1}
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-}
       VOLC_ASR_APP_ID: ${VOLC_ASR_APP_ID:-}
       VOLC_ASR_ACCESS_TOKEN: ${VOLC_ASR_ACCESS_TOKEN:-}
       VOLC_ASR_RESOURCE_ID: ${VOLC_ASR_RESOURCE_ID:-}
@@ -114,8 +120,12 @@ services:
       OSS_BUCKET: ${OSS_BUCKET:-}
       OSS_REGION: ${OSS_REGION:-cn-hongkong}
       OSS_ENDPOINT: ${OSS_ENDPOINT:-}
+      OSS_PREFIX: ${OSS_PREFIX:-}
       OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}
       OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:support@caraicrm.com}
     volumes:
       - uploads:/data/uploads
       - whatsapp:/data/whatsapp
@@ -124,7 +134,6 @@ services:
 
 volumes:
   pgdata:
-  redisdata:
   uploads:
   whatsapp:
   caddydata:

@@ -79,8 +79,38 @@ export function escapeHtml(s: string) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** 纯文本正文 → 简单 HTML（保留换行，网址变链接） */
+/** 提取纯文本中的 HTTP(S) 链接（自动剥离末尾常见标点/右括号，与 textToHtml 保持一致） */
+export function extractUrlsFromText(text: string): Set<string> {
+  const out = new Set<string>();
+  const re = /https?:\/\/[^\s<>"']+/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const cleaned = m[0].replace(/[.,;:!?)\]}]+$/, "");
+    if (cleaned.length > 8) out.add(cleaned);
+  }
+  return out;
+}
+
+/** 纯文本正文 → 简单 HTML（保留换行，网址变链接且不吞入末尾标点/尖括号） */
 export function textToHtml(text: string) {
-  const esc = escapeHtml(text).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>');
-  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;white-space:pre-wrap">${esc}</div>`;
+  const parts: string[] = [];
+  const re = /https?:\/\/[^\s<>"']+/gi;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(escapeHtml(text.slice(last, m.index)));
+    const raw = m[0];
+    const url = raw.replace(/[.,;:!?)\]}]+$/, "");
+    const tail = raw.slice(url.length);
+    if (url.length > 8) {
+      const escUrl = escapeHtml(url);
+      parts.push(`<a href="${escUrl}">${escUrl}</a>`);
+    } else {
+      parts.push(escapeHtml(url));
+    }
+    if (tail) parts.push(escapeHtml(tail));
+    last = m.index + raw.length;
+  }
+  if (last < text.length) parts.push(escapeHtml(text.slice(last)));
+  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;white-space:pre-wrap">${parts.join("")}</div>`;
 }

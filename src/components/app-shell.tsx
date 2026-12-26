@@ -509,7 +509,7 @@ function Reminders({ modules, badges, reload }: { modules: NavModule[]; badges: 
   const items = modules.filter((m) => m.badge && m.badge !== "todo").map((m) => ({ href: m.href, key: m.badge!, count: badges[m.badge!] ?? 0 }));
   const unreadNotifs = badges.unreadNotifications ?? 0;
   const moduleTotal = items.reduce((s, i) => s + i.count, 0);
-  const total = moduleTotal + Math.max(0, unreadNotifs - (badges.tasks ?? 0));
+  const total = moduleTotal + unreadNotifs;
   const todo = modules.find((m) => m.badge === "todo");
   const due = badges.due ?? [];
   const notifications = badges.notifications ?? [];

@@ -10,7 +10,7 @@ import { StatusBadge } from "@/components/crm/bits";
 import { runAction } from "@/hooks/use-action-form";
 import { formatDateTime } from "@/lib/crm";
 import { ENROLLMENT_STATUS } from "@/lib/sequences";
-import { removeEnrollmentsAction, stopEnrollmentsAction } from "../actions";
+import { removeEnrollmentsAction, retryFailedEnrollmentsAction, stopEnrollmentsAction } from "../actions";
 
 type Row = {
   id: string;
@@ -76,6 +76,11 @@ export function RecipientTable({
           <Button size="xs" variant="outline" disabled={pending} onClick={() => bulk(stopEnrollmentsAction)}>
             停止发送
           </Button>
+          {rows.some((r) => picked.has(r.id) && r.status === "FAILED") && (
+            <Button size="xs" variant="outline" disabled={pending} onClick={() => bulk(retryFailedEnrollmentsAction)}>
+              重试失败
+            </Button>
+          )}
           <Button size="xs" variant="ghost" disabled={pending} onClick={() => bulk(removeEnrollmentsAction)}>
             移出序列
           </Button>

@@ -176,7 +176,11 @@ export async function rotateRunnerToken(tenantId: string) {
   return token;
 }
 
-export type RunnerAuth = { tenantId: string; device: { id: string; userId: string } | null };
+export type RunnerAuth = {
+  tenantId: string;
+  kind: "device" | "cloud" | "cli";
+  device: { id: string; userId: string } | null;
+};
 
 /** 桌面软件的运行器 id：dev-<设备 id> */
 export const deviceRunnerId = (deviceId: string) => `dev-${deviceId}`;
@@ -191,10 +195,19 @@ export async function runnerAuth(req: Request): Promise<RunnerAuth | null> {
       select: { id: true, tenantId: true, userId: true, revokedAt: true, user: { select: { status: true } } },
     });
     if (!d || d.revokedAt || d.user.status !== "ACTIVE") return null;
-    return { tenantId: d.tenantId, device: { id: d.id, userId: d.userId } };
+    return { tenantId: d.tenantId, kind: "device", device: { id: d.id, userId: d.userId } };
   }
-  const tenantId = await runnerTenant(req);
-  return tenantId ? { tenantId, device: null } : null;
+  if (m[1].startsWith("mrc_")) {
+    const tenantId = verifyCloudToken(m[1]);
+    if (!tenantId) return null;
+    const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
+    return t ? { tenantId: t.id, kind: "cloud", device: null } : null;
+  }
+  if (m[1].startsWith("mr_")) {
+    const t = await prisma.tenant.findFirst({ where: { matrixRunnerTokenHash: hashToken(m[1]) }, select: { id: true } });
+    return t ? { tenantId: t.id, kind: "cli", device: null } : null;
+  }
+  return null;
 }
 
 // ── 桌面软件：设备配对 ──
@@ -248,8 +261,13 @@ export async function runnableAccounts<T extends { id: string; tenantId: string;
 export async function runnerCaller(req: Request, claimed: string | null | undefined) {
   const auth = await runnerAuth(req);
   if (!auth) return null;
-  const runnerId = auth.device ? deviceRunnerId(auth.device.id) : (claimed ?? "");
-  if (!auth.device && runnerId.startsWith("dev-")) return null;
+  const runnerId =
+    auth.kind === "device" && auth.device
+      ? deviceRunnerId(auth.device.id)
+      : auth.kind === "cloud"
+        ? `cloud-${auth.tenantId}`
+        : (claimed ?? "");
+  if (auth.kind === "cli" && (runnerId.startsWith("dev-") || runnerId.startsWith("cloud-"))) return null;
   return { ...auth, runnerId };
 }
 

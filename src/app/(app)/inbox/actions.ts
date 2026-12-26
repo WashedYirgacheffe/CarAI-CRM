@@ -9,7 +9,7 @@ import { getCustomerForUser, logActivity } from "@/server/customers";
 import { syncCustomerTimes } from "@/server/pool";
 import { enqueueMatrixJob, logMatrixEvent } from "@/server/matrix";
 import { kickCloud } from "@/server/matrix-cloud";
-import { canUseInbox, syncInboxNow, threadScope } from "@/server/inbox";
+import { canUseInbox, revealer, syncInboxNow, threadScope } from "@/server/inbox";
 import { googleTranslateCode } from "@/server/translate";
 import { isChineseLang, isInboxPlatform, langName } from "@/lib/inbox";
 import { matrixPlatform } from "@/lib/matrix";
@@ -139,8 +139,10 @@ export async function linkThreadAction(threadId: string, customerId: string): Pr
   if (!t) return denied("会话不存在");
   const found = await getCustomerForUser(user, customerId);
   if (!found?.access.edit) return denied("只能关联到你负责的客户");
+  const rev = revealer(user);
   await prisma.socialThread.update({ where: { id: t.id }, data: { customerId } });
-  if (t.peerUrl) {
+  // 无 matrix.reveal 权限时，不把脱敏保护中的对方社媒主页/账号明文写入客户资料，防权限绕过
+  if (t.peerUrl && rev.ok) {
     await tenantDb(user.tenantId)
       .customerSocial.upsert({
         where: { tenantId_customerId_url: { tenantId: user.tenantId, customerId, url: t.peerUrl } },
@@ -188,8 +190,11 @@ export async function threadToLeadAction(threadId: string): Promise<ActionState>
     take: 8,
     select: { body: true, translation: true },
   });
+  const rev = revealer(user);
   const label = matrixPlatform(t.platform)?.label ?? t.platform;
-  const who = [t.peerName, t.peerHandle ? `@${t.peerHandle.replace(/^@/, "")}` : null].filter(Boolean).join(" ");
+  const maskedHandle = rev.handle(t.peerHandle);
+  const maskedUrl = rev.url(t.peerUrl);
+  const who = [t.peerName, maskedHandle ? `@${maskedHandle.replace(/^@/, "")}` : null].filter(Boolean).join(" ");
   const lead = await tenantDb(user.tenantId).lead.create({
     data: {
       tenantId: user.tenantId,
@@ -197,9 +202,12 @@ export async function threadToLeadAction(threadId: string): Promise<ActionState>
       source: `${label} 私信`,
       inquiry: [
         `来自 ${label} 私信（账号「${t.account.name}」）：${who}`,
-        t.peerUrl ? `主页：${t.peerUrl}` : null,
+        maskedUrl ? `主页：${maskedUrl}` : null,
         "",
-        ...recent.reverse().map((m) => (m.translation ? `${m.body}\n（${m.translation}）` : m.body)),
+        ...recent.reverse().map((m) => {
+          const body = rev.text(m.body);
+          return m.translation ? `${body}\n（${rev.text(m.translation)}）` : body;
+        }),
       ]
         .filter((x) => x !== null)
         .join("\n")

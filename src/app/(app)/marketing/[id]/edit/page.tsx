@@ -15,22 +15,27 @@ export default async function EditSequencePage({ params }: PageProps<"/marketing
   const db = tenantDb(user.tenantId);
   const seq = await db.mailSequence.findFirst({ where: { id }, include: { steps: { orderBy: { sort: "asc" } } } });
   if (!seq || !(await inScope(user, seq.ownerId))) notFound();
+  const canViewProduct = can(user, "product.view");
   const [accounts, categories, products] = await Promise.all([
     db.mailAccount.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: "asc" },
       select: { id: true, email: true, displayName: true },
     }),
-    db.productCategory.findMany({
-      orderBy: { sort: "asc" },
-      select: { id: true, name: true, _count: { select: { products: true } } },
-    }),
-    db.product.findMany({
-      where: { status: "ACTIVE" },
-      orderBy: { updatedAt: "desc" },
-      take: 300,
-      select: { id: true, sku: true, name: true, nameEn: true, model: true, categoryId: true },
-    }),
+    canViewProduct
+      ? db.productCategory.findMany({
+          orderBy: { sort: "asc" },
+          select: { id: true, name: true, _count: { select: { products: true } } },
+        })
+      : Promise.resolve([]),
+    canViewProduct
+      ? db.product.findMany({
+          where: { status: "ACTIVE" },
+          orderBy: { updatedAt: "desc" },
+          take: 300,
+          select: { id: true, sku: true, name: true, nameEn: true, model: true, categoryId: true },
+        })
+      : Promise.resolve([]),
   ]);
   // 别人的序列（主管查看下属）发件邮箱不在自己名下，也列出来
   if (!accounts.some((a) => a.id === seq.accountId)) {

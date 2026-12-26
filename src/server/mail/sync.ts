@@ -28,6 +28,10 @@ function addresses(v: AddressObject | AddressObject[] | undefined): MailAddress[
     .map((a) => ({ name: a.name || null, address: a.address!.toLowerCase() }));
 }
 
+function stripNulls(s: string): string {
+  return s.includes("\u0000") ? s.replace(/\u0000/g, "") : s;
+}
+
 function isAutomated(p: ParsedMail) {
   const h = p.headers;
   const auto = String(h.get("auto-submitted") ?? "");
@@ -64,18 +68,25 @@ export async function syncMailAccount(accountId: string): Promise<SyncResult> {
       await prisma.mailAccount.update({ where: { id: accountId }, data: { syncState: state } });
     }
     await client.logout().catch(() => {});
-    await prisma.mailAccount.update({
-      where: { id: accountId },
+    // 若同步期间用户手动暂停了邮箱，不要把 PAUSED 覆盖回 ACTIVE
+    const updated = await prisma.mailAccount.updateMany({
+      where: { id: accountId, status: { not: "PAUSED" } },
       data: { status: "ACTIVE", lastError: null, lastSyncAt: new Date(), syncLockUntil: null },
     });
+    if (!updated.count) {
+      await prisma.mailAccount.update({ where: { id: accountId }, data: { lastSyncAt: new Date(), syncLockUntil: null } });
+    }
     return { ok: true, added };
   } catch (e) {
     client?.close();
     const error = friendlyError(e);
-    await prisma.mailAccount.update({
-      where: { id: accountId },
+    const updated = await prisma.mailAccount.updateMany({
+      where: { id: accountId, status: { not: "PAUSED" } },
       data: { status: "ERROR", lastError: error, lastSyncAt: new Date(), syncLockUntil: null, syncState: state },
     });
+    if (!updated.count) {
+      await prisma.mailAccount.update({ where: { id: accountId }, data: { syncLockUntil: null, syncState: state } });
+    }
     return { ok: false, added, error };
   }
 }
@@ -91,6 +102,13 @@ async function syncFolder(client: ReturnType<typeof imapClient>, account: Accoun
     const prev = state[path];
     let uids: number[];
     if (!prev || prev.uidValidity !== validity) {
+      // UIDVALIDITY 变更意味着服务器重建了该文件夹的 UID 序号，先解绑旧记录的 (folderPath, uid) 避免新邮件被误判为已存在
+      if (prev && prev.uidValidity !== validity) {
+        await prisma.mailMessage.updateMany({
+          where: { accountId: account.id, folderPath: path },
+          data: { folderPath: null, uid: null },
+        });
+      }
       const since = new Date(Date.now() - FIRST_SYNC_DAYS * 86_400_000);
       const found = (await client.search({ since }, { uid: true })) || [];
       uids = found.sort((a, b) => a - b).slice(-FIRST_SYNC_MAX);
@@ -117,15 +135,20 @@ async function syncFolder(client: ReturnType<typeof imapClient>, account: Accoun
     for (const uid of uids) {
       const m = meta.get(uid);
       if (!m) continue;
-      const exists = await prisma.mailMessage.findFirst({ where: { accountId: account.id, folderPath: path, uid }, select: { id: true } });
-      if (!exists) {
-        const msg = await client.fetchOne(String(uid), m.size > 40 * 1024 * 1024 ? { uid: true, envelope: true } : { uid: true, source: true }, {
-          uid: true,
-        });
-        if (msg) {
-          const ok = await storeMessage(account, path, folder, uid, m, msg.source ?? null, msg.envelope ?? null);
-          if (ok) added++;
+      try {
+        const exists = await prisma.mailMessage.findFirst({ where: { accountId: account.id, folderPath: path, uid }, select: { id: true } });
+        if (!exists) {
+          const msg = await client.fetchOne(String(uid), m.size > 40 * 1024 * 1024 ? { uid: true, envelope: true } : { uid: true, source: true }, {
+            uid: true,
+          });
+          if (msg) {
+            const ok = await storeMessage(account, path, folder, uid, m, msg.source ?? null, msg.envelope ?? null);
+            if (ok) added++;
+          }
         }
+      } catch (e) {
+        // 单封畸形邮件异常不阻断后续邮件同步
+        console.error("[mail-sync] uid failed", account.id, path, uid, e instanceof Error ? e.message : e);
       }
       state[path].lastUid = uid;
     }
@@ -170,9 +193,9 @@ async function storeMessage(
 
   const to = parsed ? addresses(parsed.to) : [];
   const cc = parsed ? addresses(parsed.cc) : [];
-  const html = parsed?.html || null;
-  const text = parsed?.text || (html ? htmlToText(html) : null);
-  const subject = (parsed?.subject ?? envelope?.subject ?? "").slice(0, 500);
+  const rawHtml = parsed?.html ? stripNulls(String(parsed.html)) : null;
+  const rawText = parsed?.text ? stripNulls(parsed.text) : rawHtml ? htmlToText(rawHtml) : null;
+  const subject = stripNulls(parsed?.subject ?? envelope?.subject ?? "").slice(0, 500);
   const date = parsed?.date ?? meta.date ?? new Date();
 
   const attachments: MailAttachmentMeta[] = [];
@@ -181,27 +204,36 @@ async function storeMessage(
     attachments.push(await saveAttachment(account.tenantId, { filename: a.filename, contentType: a.contentType, content: a.content }));
   }
 
-  const snippet = makeSnippet(text);
-  const fromAddr = from ?? { name: null, address: "unknown" };
+  const snippet = makeSnippet(rawText);
+  const fromAddr = {
+    name: from?.name ? stripNulls(from.name) : null,
+    address: stripNulls(from?.address || "unknown"),
+  };
   const direction = folder === "SENT" ? "out" : "in";
-  const linked = await archiveMail({
-    tenantId: account.tenantId,
-    accountId: account.id,
-    userId: account.userId,
-    ownAddress: account.email,
-    // 垃圾邮件里的陌生人不自动建线索，已有客户照样归档
-    autoLead: folder === "JUNK" ? false : account.autoLead,
-    direction,
-    from: fromAddr,
-    to,
-    cc,
-    subject,
-    snippet,
-    date,
-    automated: parsed ? isAutomated(parsed) : true,
-  });
+  const automated = parsed ? isAutomated(parsed) : true;
+  // 垃圾邮件不自动归档到客户动态/刷新触达时间，用户标记「不是垃圾邮件」后再人工归档
+  const linked =
+    folder === "JUNK"
+      ? { customerId: null, contactId: null, leadId: null }
+      : await archiveMail({
+          tenantId: account.tenantId,
+          accountId: account.id,
+          userId: account.userId,
+          ownAddress: account.email,
+          autoLead: account.autoLead,
+          direction,
+          from: fromAddr,
+          to,
+          cc,
+          subject,
+          snippet,
+          body: rawText ?? snippet,
+          date,
+          automated,
+        });
 
   const refs = parsed?.references;
+  const refList = (Array.isArray(refs) ? refs : refs ? [refs] : []).map(stripNulls);
   const created = await prisma.mailMessage.create({
     data: {
       tenantId: account.tenantId,
@@ -209,19 +241,20 @@ async function storeMessage(
       folder,
       folderPath: path,
       uid,
-      messageId,
-      inReplyTo: parsed?.inReplyTo ?? null,
-      references: Array.isArray(refs) ? refs : refs ? [refs] : [],
+      messageId: messageId ? stripNulls(messageId) : null,
+      inReplyTo: parsed?.inReplyTo ? stripNulls(parsed.inReplyTo) : null,
+      references: refList,
       fromAddr: fromAddr.address,
       fromName: fromAddr.name ?? null,
       toList: to,
       ccList: cc,
       subject,
-      text: text?.slice(0, 200_000) ?? null,
-      html: html ? html.slice(0, 1_000_000) : null,
+      text: rawText?.slice(0, 200_000) ?? null,
+      html: rawHtml ? rawHtml.slice(0, 1_000_000) : null,
       snippet,
       date,
       seen: folder === "SENT" ? true : meta.seen,
+      isAutomated: automated,
       attachments,
       ...linked,
     },
@@ -235,10 +268,11 @@ async function storeMessage(
       fromAddr: fromAddr.address,
       fromName: fromAddr.name ?? null,
       subject,
-      text,
-      inReplyTo: parsed?.inReplyTo ?? null,
-      references: Array.isArray(refs) ? refs : refs ? [refs] : [],
+      text: rawText,
+      inReplyTo: parsed?.inReplyTo ? stripNulls(parsed.inReplyTo) : null,
+      references: refList,
       date,
+      isAutomated: automated,
     }).catch(() => {});
   }
   return true;

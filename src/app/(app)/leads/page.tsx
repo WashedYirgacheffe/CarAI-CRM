@@ -45,7 +45,7 @@ export default async function LeadsPage({ searchParams }: PageProps<"/leads">) {
     todo: { ...mine, status: { in: [...LEAD_OPEN_STATUSES] } },
     unassigned: { ownerId: null, status: { in: [...LEAD_OPEN_STATUSES] } },
     converted: { ...mine, status: "CONVERTED" },
-    invalid: { ...mine, status: "INVALID" },
+    invalid: { OR: [mine, { ownerId: null }], status: "INVALID" },
     all: { OR: [mine, { ownerId: null }] },
   };
   const contains = { contains: q, mode: "insensitive" as const };

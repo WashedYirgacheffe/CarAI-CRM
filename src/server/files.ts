@@ -556,15 +556,20 @@ export async function previewResponse(
       : kind === "image" || kind === "video" || kind === "audio"
         ? mime
         : "text/plain; charset=utf-8";
+  // 防止同源存储型 XSS：SVG / HTML / XHTML / XML 等可执行 MIME 强制降级为 text/plain，并对所有非 PDF 内联响应加严格 CSP sandbox
+  const rawType = (type || "application/octet-stream").toLowerCase();
+  const unsafeInline = /svg|html|xhtml|xml|javascript|ecmascript/.test(rawType);
+  const safeType = unsafeInline ? "text/plain; charset=utf-8" : type;
   const headers: Record<string, string> = {
-    "Content-Type": type,
+    "Content-Type": safeType,
     "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
     "Cache-Control": "private, max-age=3600",
     "X-Content-Type-Options": "nosniff",
   };
-  // Chrome 不在 sandbox 里渲染 PDF，所以只给纯文本兜底加
-  if (type.startsWith("text/"))
-    headers["Content-Security-Policy"] = "sandbox; default-src 'none'";
+  // Chrome 不在 sandbox 里渲染 PDF，其余所有内联预览一律加 sandbox CSP
+  if (!safeType.toLowerCase().startsWith("application/pdf")) {
+    headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'none'; script-src 'none'";
+  }
   return new Response(new Uint8Array(buf), { headers });
 }
 

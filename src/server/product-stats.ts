@@ -17,14 +17,19 @@ export type ProductStats = {
   recent: (VisitView & { customer: { id: string; name: string } | null })[];
 };
 
-/** 产品卡的查看数据：产品页展示，也给 AI 优化 Listing 当参考 */
-export async function productStats(tenantId: string, productId: string, now = new Date()): Promise<ProductStats> {
+/** 产品卡的查看数据：产品页展示，也给 AI 优化 Listing 当参考。visibleOwnerIds 为 null 表示全公司可见，否则仅展示范围内客户名称 */
+export async function productStats(
+  tenantId: string,
+  productId: string,
+  now = new Date(),
+  visibleOwnerIds: string[] | null = null,
+): Promise<ProductStats> {
   const db = tenantDb(tenantId);
   const rows = await db.shareVisit.findMany({
     where: { productId },
     orderBy: { startedAt: "desc" },
     take: 1000,
-    include: { customer: { select: { id: true, name: true } } },
+    include: { customer: { select: { id: true, name: true, ownerId: true } } },
   });
   const since30 = now.getTime() - 30 * 86_400_000;
   const sections = new Map<string, { ms: number; reach: number }>();
@@ -52,6 +57,16 @@ export async function productStats(tenantId: string, productId: string, now = ne
     avgMs: activeN ? Math.round(activeSum / activeN) : 0,
     sections: [...sections].map(([name, s]) => ({ name, ...s })).sort((a, b) => b.ms - a.ms),
     clicks: [...clicks].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
-    recent: rows.slice(0, 20).map((v) => ({ ...visitView(v), customer: v.customer })),
+    recent: rows.slice(0, 20).map((v) => {
+      const canSeeCustomer =
+        !v.customer ||
+        visibleOwnerIds === null ||
+        v.customer.ownerId === null ||
+        visibleOwnerIds.includes(v.customer.ownerId);
+      return {
+        ...visitView(v),
+        customer: v.customer && canSeeCustomer ? { id: v.customer.id, name: v.customer.name } : null,
+      };
+    }),
   };
 }

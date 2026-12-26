@@ -21,7 +21,7 @@ export async function getVapidConfig(): Promise<VapidConfig> {
   if (pendingVapid) return pendingVapid;
 
   pendingVapid = (async () => {
-    const subject = process.env.VAPID_SUBJECT || "mailto:admin@carcrm.local";
+    const subject = process.env.VAPID_SUBJECT || "mailto:support@caraicrm.com";
     const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
     const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
     if (envPub && envPriv) {
@@ -220,8 +220,9 @@ export async function pushDueTaskNotifications(log: (...a: unknown[]) => void = 
   if (!due.length) return;
 
   const keys = due.map((t) => `task:${t.id}@${t.dueAt.toISOString()}`);
+  const ownerIds = [...new Set(due.map((t) => t.ownerId))];
   const existing = await prisma.notification.findMany({
-    where: { dedupeKey: { in: keys } },
+    where: { userId: { in: ownerIds }, dedupeKey: { in: keys } },
     select: { dedupeKey: true },
   });
   const seen = new Set(existing.map((e) => e.dedupeKey));

@@ -23,6 +23,7 @@ export type ApiTokenMeta = {
   id: string;
   name: string;
   prefix: string;
+  readonly: boolean;
   allowOutward: boolean;
   allowDelete: boolean;
 };
@@ -102,6 +103,7 @@ export async function resolveApiTokenUser(rawToken: string, ip?: string | null):
       id: row.id,
       name: row.name,
       prefix: row.prefix,
+      readonly: row.readonly,
       allowOutward: row.allowOutward,
       allowDelete: row.allowDelete,
     },

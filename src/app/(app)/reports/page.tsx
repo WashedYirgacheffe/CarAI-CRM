@@ -96,7 +96,11 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       select: { ownerId: true, total: true, exchangeRate: true, orderDate: true },
     }),
     prisma.orderPayment.findMany({
-      where: { tenantId: t, receivedAt: when, ...(ids ? { order: { ownerId: { in: ids } } } : {}) },
+      where: {
+        tenantId: t,
+        receivedAt: when,
+        order: { status: { notIn: [...ORDER_NOT_COUNTED] }, ...(ids ? { ownerId: { in: ids } } : {}) },
+      },
       select: { amount: true, order: { select: { ownerId: true, exchangeRate: true } } },
     }),
     prisma.activity.findMany({
@@ -104,11 +108,11 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       select: { userId: true, method: true, createdAt: true },
     }),
     prisma.mailMessage.findMany({
-      where: { tenantId: t, date: when, ...(ids ? { account: { userId: { in: ids } } } : {}) },
+      where: { tenantId: t, folder: { in: ["INBOX", "SENT"] }, date: when, ...(ids ? { account: { userId: { in: ids } } } : {}) },
       select: { folder: true, customerId: true, date: true, account: { select: { userId: true } } },
     }),
     prisma.waMessage.findMany({
-      where: { tenantId: t, timestamp: when, ...(ids ? { account: { userId: { in: ids } } } : {}) },
+      where: { tenantId: t, status: { not: "FAILED" }, timestamp: when, ...(ids ? { account: { userId: { in: ids } } } : {}) },
       select: { fromMe: true, timestamp: true, account: { select: { userId: true } } },
     }),
   ]);
@@ -145,8 +149,9 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
   const dayAt = (i: number) => new Date(Date.parse(`${range.from}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
   const buckets: { key: string; label: string; value: number }[] = [];
   if (unit === "month") {
+    const crossYear = range.from.slice(0, 4) !== range.to.slice(0, 4);
     for (let k = range.from.slice(0, 7); k <= range.to.slice(0, 7); ) {
-      buckets.push({ key: k, label: `${Number(k.slice(5))}月`, value: 0 });
+      buckets.push({ key: k, label: crossYear ? `${k.slice(2, 4)}/${Number(k.slice(5))}月` : `${Number(k.slice(5))}月`, value: 0 });
       const [yy, mm] = k.split("-").map(Number);
       k = mm === 12 ? `${yy + 1}-01` : `${yy}-${String(mm + 1).padStart(2, "0")}`;
     }

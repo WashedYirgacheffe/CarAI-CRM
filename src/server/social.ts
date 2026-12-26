@@ -81,23 +81,36 @@ const tag = (xml: string, name: string) => {
 };
 const attr = (xml: string, name: string, a: string) => xml.match(new RegExp(`<${name}\\b[^>]*\\b${a}=["']([^"']+)["']`, "i"))?.[1] ?? null;
 
+function safeHttpUrl(raw: string | null | undefined, base?: string): string | null {
+  if (!raw?.trim()) return null;
+  try {
+    const u = base ? new URL(decodeEntities(raw.trim()), base) : new URL(decodeEntities(raw.trim()));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 /** RSS / Atom 的条目（够用的简单解析，最多 15 条） */
-export function parseFeed(xml: string): FeedItem[] {
+export function parseFeed(xml: string, baseUrl?: string): FeedItem[] {
   const blocks = [...xml.matchAll(/<(entry|item)\b[\s\S]*?<\/\1>/gi)].map((m) => m[0]).slice(0, 15);
   const items: FeedItem[] = [];
   for (const b of blocks) {
-    const link = attr(b, "link", "href") ?? tag(b, "link");
-    const id = tag(b, "yt:videoId") ?? tag(b, "id") ?? tag(b, "guid") ?? link;
+    const rawLink = attr(b, "link", "href") ?? tag(b, "link");
+    const link = safeHttpUrl(rawLink, baseUrl);
+    const id = tag(b, "yt:videoId") ?? tag(b, "id") ?? tag(b, "guid") ?? link ?? rawLink;
     const title = tag(b, "title") ?? tag(b, "media:title");
     const when = tag(b, "published") ?? tag(b, "pubDate") ?? tag(b, "updated") ?? tag(b, "dc:date");
     const d = when ? new Date(when) : new Date();
     if (!id || !title) continue;
+    const rawImage = attr(b, "media:thumbnail", "url") ?? attr(b, "enclosure", "url");
     items.push({
       id: id.slice(0, 300),
       title: title.slice(0, 300),
       url: link,
       summary: (tag(b, "media:description") ?? tag(b, "description") ?? tag(b, "summary"))?.slice(0, 500) ?? null,
-      image: attr(b, "media:thumbnail", "url") ?? attr(b, "enclosure", "url"),
+      image: safeHttpUrl(rawImage, baseUrl),
       publishedAt: Number.isNaN(+d) ? new Date() : d,
     });
   }
@@ -143,9 +156,14 @@ async function youtubeItems(url: string): Promise<FeedItem[]> {
     } catch {
       /* 保留原样 */
     }
-    // 「2 weeks ago」或「2w ago」
-    const ago = chunk.match(/"content":"(\d+) ?(seconds?|minutes?|hours?|days?|weeks?|months?|years?|mo|[smhdwy]) ago"/);
-    const unit = ago ? (ago[2] === "mo" ? "month" : (Object.keys(AGO).find((k) => k[0] === ago[2][0]) ?? "day")) : null;
+    // 「2 weeks ago」「3 months ago」或「2w ago」（必须先判定 mo/month，避免首字母 m 误匹配 minute）
+    const ago = chunk.match(/"content":"(\d+) ?(seconds?|minutes?|hours?|days?|weeks?|months?|years?|mo|[smhdwy]) ago"/i);
+    const rawUnit = ago?.[2].toLowerCase() ?? "";
+    const unit = ago
+      ? rawUnit.startsWith("mo")
+        ? "month"
+        : (Object.keys(AGO).find((k) => k.startsWith(rawUnit[0])) ?? "day")
+      : null;
     items.push({
       id,
       title: title.slice(0, 300),
@@ -183,7 +201,7 @@ export async function checkSocial(id: string): Promise<CheckResult> {
       }
       if (feedUrl) {
         try {
-          items = parseFeed((await fetchHtml(feedUrl, 15_000)).html);
+          items = parseFeed((await fetchHtml(feedUrl, 15_000)).html, feedUrl);
         } catch {
           items = null;
         }
@@ -198,9 +216,10 @@ export async function checkSocial(id: string): Promise<CheckResult> {
       );
       // 第一次把这一页都记成已读的历史，免得一加账号就刷屏；之后只有没见过的才算新内容
       const fresh = items.filter((i) => !known.has(i.id));
-      for (const i of fresh) {
-        await prisma.socialPost.create({
-          data: {
+      let insertedCount = 0;
+      if (fresh.length) {
+        const res = await prisma.socialPost.createMany({
+          data: fresh.map((i) => ({
             tenantId: s.tenantId,
             socialId: s.id,
             customerId: s.customerId,
@@ -212,10 +231,12 @@ export async function checkSocial(id: string): Promise<CheckResult> {
             image: i.image,
             publishedAt: i.publishedAt,
             readAt: first ? now : null,
-          },
+          })),
+          skipDuplicates: true,
         });
+        insertedCount = res.count;
       }
-      const added = first ? 0 : fresh.length;
+      const added = first ? 0 : insertedCount;
       if (added) await logActivity(s, `${platformInfo(s.platform).label} 有 ${added} 条新内容：${fresh[0].title}`);
       await prisma.customerSocial.update({
         where: { id: s.id },
@@ -243,7 +264,7 @@ export async function checkSocial(id: string): Promise<CheckResult> {
             title: title ? `主页更新：${title}` : "主页资料有更新",
             url: s.url,
             summary: desc.slice(0, 500) || null,
-            image: meta(raw, "og:image"),
+            image: safeHttpUrl(meta(raw, "og:image"), s.url),
             publishedAt: now,
           },
         ],

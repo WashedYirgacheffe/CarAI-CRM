@@ -20,6 +20,8 @@ export type ArchiveInput = {
   cc: MailAddress[];
   subject: string;
   snippet: string;
+  /** 完整正文（用于入池规则关键词排除和最小长度校验，不传时回退到 snippet） */
+  body?: string | null;
   date: Date;
   /** 群发、退信、自动回复等不建线索 */
   automated?: boolean;
@@ -28,7 +30,7 @@ export type ArchiveInput = {
 export type ArchiveResult = { customerId: string | null; contactId: string | null; leadId: string | null };
 
 /** 本企业所有已绑定邮箱，往来是同事之间的邮件时不归档 */
-async function internalAddresses(tenantId: string) {
+export async function internalAddresses(tenantId: string) {
   const rows = await prisma.mailAccount.findMany({ where: { tenantId }, select: { email: true } });
   const users = await prisma.user.findMany({ where: { tenantId }, select: { email: true } });
   return new Set([...rows, ...users].map((r) => r.email.toLowerCase()));
@@ -66,6 +68,8 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
 
   if (!customerId) {
     for (const a of others) {
+      // 自动通知/无回复系统邮箱不按域名自动新增联系人
+      if (m.automated || AUTOMATED.test(a.address)) continue;
       const domain = extractDomain(a.address);
       if (!domain) continue;
       const customer = await prisma.customer.findFirst({ where: { tenantId: m.tenantId, domain }, select: { id: true } });
@@ -111,7 +115,7 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
         },
       });
       await touchCustomer(m.tenantId, customerId, m.date, ["lastMailSentAt"]);
-    } else {
+    } else if (!m.automated && !AUTOMATED.test(m.from.address)) {
       await prisma.activity.create({
         data: {
           tenantId: m.tenantId,
@@ -127,7 +131,20 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
     return { customerId, contactId, leadId: null };
   }
 
-  if (m.direction !== "in" || !m.autoLead || m.automated || AUTOMATED.test(m.from.address)) {
+  // 发给尚未转客户线索的邮件，补挂 leadId（让「线索洞察-首次回复用时」准确计算）
+  if (m.direction === "out") {
+    for (const a of others) {
+      const lead = await prisma.lead.findFirst({
+        where: { tenantId: m.tenantId, email: { equals: a.address, mode: "insensitive" }, status: { in: [...LEAD_OPEN_STATUSES] } },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      });
+      if (lead) return { customerId: null, contactId: null, leadId: lead.id };
+    }
+    return { customerId: null, contactId: null, leadId: null };
+  }
+
+  if (!m.autoLead || m.automated || AUTOMATED.test(m.from.address)) {
     return { customerId: null, contactId: null, leadId: null };
   }
 
@@ -138,7 +155,7 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
     mailboxId: m.accountId,
     email: m.from.address,
     subject: m.subject,
-    body: m.snippet,
+    body: m.body ?? m.snippet,
     aiIntent: null,
   });
   if (!verdict.allowed) {
@@ -158,17 +175,33 @@ export async function archiveMail(m: ArchiveInput): Promise<ArchiveResult> {
 async function createOrReuseMailLead(
   rules: LeadIntakeRules,
   m: { tenantId: string; userId: string; from: MailAddress; subject: string; snippet: string },
-) {
-  const dedupeSince = rules.dedupeDays > 0 ? new Date(Date.now() - rules.dedupeDays * 86_400_000) : null;
-  const existing = await prisma.lead.findFirst({
+): Promise<string | null> {
+  // 1. 已有进行中的线索直接复用
+  const existingOpen = await prisma.lead.findFirst({
     where: {
       tenantId: m.tenantId,
       email: { equals: m.from.address, mode: "insensitive" },
-      ...(dedupeSince ? { OR: [{ status: { in: [...LEAD_OPEN_STATUSES] } }, { createdAt: { gte: dedupeSince } }] } : { status: { in: [...LEAD_OPEN_STATUSES] } }),
+      status: { in: [...LEAD_OPEN_STATUSES] },
     },
+    orderBy: { createdAt: "desc" },
     select: { id: true },
   });
-  if (existing) return existing.id;
+  if (existingOpen) return existingOpen.id;
+
+  // 2. 去重窗口内若被人工标为 INVALID，不再重复建新线索，也绝不默默挂到已作废线索上
+  if (rules.dedupeDays > 0) {
+    const dedupeSince = new Date(Date.now() - rules.dedupeDays * 86_400_000);
+    const recentInvalid = await prisma.lead.findFirst({
+      where: {
+        tenantId: m.tenantId,
+        email: { equals: m.from.address, mode: "insensitive" },
+        status: "INVALID",
+        createdAt: { gte: dedupeSince },
+      },
+      select: { id: true },
+    });
+    if (recentInvalid) return null;
+  }
 
   const ownerId = resolveLeadOwnerId(rules, m.userId);
   const domain = extractDomain(m.from.address);
@@ -205,15 +238,41 @@ export async function maybeCreateLeadFromAnalyzedMail(mailMessageId: string): Pr
       snippet: true,
       text: true,
       aiIntent: true,
+      isAutomated: true,
       customerId: true,
       leadId: true,
       account: { select: { userId: true, email: true, autoLead: true } },
     },
   });
   if (!msg || msg.folder !== "INBOX" || msg.customerId || msg.leadId || !msg.account.autoLead) return null;
-  if (!msg.fromAddr || AUTOMATED.test(msg.fromAddr)) return null;
+  if (msg.isAutomated || !msg.fromAddr || AUTOMATED.test(msg.fromAddr)) return null;
+  if (msg.aiIntent && /^(spam|marketing|newsletter|auto_reply|notification)$/i.test(msg.aiIntent)) return null;
   const internal = await internalAddresses(msg.tenantId);
   if (internal.has(msg.fromAddr.toLowerCase())) return null;
+
+  // 若发件人现在已归属现有客户，则直接关联客户而非建重复线索
+  const existingContact = await prisma.contact.findFirst({
+    where: { tenantId: msg.tenantId, email: { equals: msg.fromAddr, mode: "insensitive" } },
+    select: { id: true, customerId: true },
+  });
+  if (existingContact) {
+    await prisma.mailMessage.update({
+      where: { id: msg.id },
+      data: { customerId: existingContact.customerId, contactId: existingContact.id },
+    });
+    return null;
+  }
+  const senderDomain = extractDomain(msg.fromAddr);
+  if (senderDomain) {
+    const existingCustomer = await prisma.customer.findFirst({
+      where: { tenantId: msg.tenantId, domain: senderDomain },
+      select: { id: true },
+    });
+    if (existingCustomer) {
+      await prisma.mailMessage.update({ where: { id: msg.id }, data: { customerId: existingCustomer.id } });
+      return null;
+    }
+  }
 
   const tenant = await prisma.tenant.findUnique({ where: { id: msg.tenantId }, select: { leadIntakeRules: true } });
   const rules = normalizeLeadIntakeRules(tenant?.leadIntakeRules);
@@ -234,6 +293,6 @@ export async function maybeCreateLeadFromAnalyzedMail(mailMessageId: string): Pr
     subject: msg.subject,
     snippet: msg.snippet,
   });
-  await prisma.mailMessage.update({ where: { id: msg.id }, data: { leadId } });
+  if (leadId) await prisma.mailMessage.update({ where: { id: msg.id }, data: { leadId } });
   return leadId;
 }

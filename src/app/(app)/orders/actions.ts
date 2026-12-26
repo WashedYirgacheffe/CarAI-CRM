@@ -7,6 +7,7 @@ import { can, requireUser, type CurrentUser } from "@/server/auth";
 import { getCustomerForUser, logActivity } from "@/server/customers";
 import {
   buildDocMoney,
+  canEditOrderRecord,
   docBaseSchema,
   docInScope,
   getRates,
@@ -23,17 +24,23 @@ import { clearDocApproval, docApprovalDecision, submitDocApproval } from "@/serv
 /** 保存后按折扣决定审批状态，返回提示语后缀。confirm = 审批通过后把草稿改成已确认 */
 async function applyApproval(
   user: CurrentUser,
-  o: { id: string; no: string; customerId: string },
+  o: { id: string; no: string; customerId: string; status?: string },
   next: { subtotal: number; discount: number },
   prev: { approval: string; subtotal: number; discount: number } | null,
   confirm = false,
 ) {
   const { decision, pct, limit } = await docApprovalDecision(user, next, prev);
   if (decision === "pending") {
-    await prisma.order.updateMany({ where: { tenantId: user.tenantId, id: o.id }, data: { approval: "PENDING" } });
-    await submitDocApproval(user, "order", o, pct, limit, { confirm });
+    // 若已确认订单被编辑提高折扣超过审批阈值，强制退回草稿等待审批通过后再自动确认
+    const revertToDraft = o.status && o.status !== "DRAFT" && o.status !== "CANCELLED";
+    const autoConfirm = confirm || !!revertToDraft;
+    await prisma.order.updateMany({
+      where: { tenantId: user.tenantId, id: o.id },
+      data: { approval: "PENDING", ...(revertToDraft ? { status: "DRAFT" } : {}) },
+    });
+    await submitDocApproval(user, "order", o, pct, limit, { confirm: autoConfirm });
     revalidatePath("/approvals");
-    return `；折扣 ${pct}% 超过 ${limit}%，已提交审批${confirm ? "，通过后自动确认订单" : ""}`;
+    return `；折扣 ${pct}% 超过 ${limit}%，已提交审批${autoConfirm ? "，通过后自动确认订单" : ""}`;
   }
   if (decision === "clear") {
     await prisma.order.updateMany({ where: { tenantId: user.tenantId, id: o.id }, data: { approval: "NONE" } });
@@ -61,11 +68,19 @@ function revalidate(id?: string, customerId?: string | null) {
   if (customerId) revalidatePath(`/customers/${customerId}`);
 }
 
+/** 具备 order.edit 权限（收款、回款计划、常规订单状态流转用） */
 async function editableOrder(user: CurrentUser, id: string) {
   if (!can(user, "order.edit")) return null;
   const o = await tenantDb(user.tenantId).order.findFirst({ where: { id } });
   if (!o || !(await docInScope(user, o.ownerId))) return null;
   return o;
+}
+
+/** 可编辑订单内容（含业务员本人创建的 DRAFT / 被驳回订单） */
+async function editableOrderContent(user: CurrentUser, id: string) {
+  const o = await tenantDb(user.tenantId).order.findFirst({ where: { id } });
+  if (!o) return null;
+  return (await canEditOrderRecord(user, o)) ? o : null;
 }
 
 export async function saveOrderAction(_p: ActionState, fd: FormData): Promise<SaveDocResult> {
@@ -80,16 +95,24 @@ export async function saveOrderAction(_p: ActionState, fd: FormData): Promise<Sa
 
   const db = tenantDb(user.tenantId);
   const { items: rawItems, fees, subtotal, total } = buildDocMoney(d);
-  const items = await sanitizeProductIds(user.tenantId, rawItems);
+  if (fees.discount > subtotal) {
+    return { ok: false, fieldErrors: { discount: ["折扣不能大于商品小计"] } };
+  }
+  if (total < 0) {
+    return { ok: false, message: "订单总金额不能为负数" };
+  }
+  const items = await sanitizeProductIds(user.tenantId, rawItems, { allowInactive: !!d.id });
   const rates = await getRates(user.tenantId);
-  const header = {
+  if (!rates[d.currency]) {
+    return { ok: false, message: `币种 ${d.currency} 尚未配置汇率，请先在「设置 → 单据设置」中维护汇率` };
+  }
+  const baseHeader = {
     buyerName: d.buyerName,
     buyerContact: d.buyerContact,
     buyerEmail: d.buyerEmail,
     buyerPhone: d.buyerPhone,
     buyerAddress: d.buyerAddress,
     currency: d.currency,
-    exchangeRate: rates[d.currency] ?? 1,
     orderDate,
     deliveryDate,
     tradeTerm: d.tradeTerm,
@@ -104,19 +127,37 @@ export async function saveOrderAction(_p: ActionState, fd: FormData): Promise<Sa
   };
 
   if (d.id) {
-    const o = await editableOrder(user, d.id);
-    if (!o) return denied();
+    const o = await editableOrderContent(user, d.id);
+    if (!o) return denied("没有编辑该订单的权限（业务员仅可编辑本人草稿或被驳回的订单）");
+    if (o.status === "COMPLETED" || o.status === "CANCELLED") {
+      return denied(`订单已${orderStatus(o.status).label}，不可修改金额与明细`);
+    }
+    const [payCount, planCount, pendingReq] = await Promise.all([
+      db.orderPayment.count({ where: { orderId: o.id } }),
+      db.paymentPlan.count({ where: { orderId: o.id } }),
+      db.approvalRequest.findFirst({ where: { kind: "order", targetId: o.id, status: "PENDING" }, select: { payload: true } }),
+    ]);
+    if (d.currency !== o.currency && (payCount > 0 || planCount > 0)) {
+      return denied("该订单已有收款记录或收款计划，禁止切换币种（请先清空收款与计划后再修改）");
+    }
+    if (payCount > 0 && total < round2(Number(o.paidAmount))) {
+      return denied(`订单总额（${formatAmount(total, d.currency)}）不能小于已收/已核销金额（${formatAmount(Number(o.paidAmount), o.currency)}）`);
+    }
     const opportunityId = await checkOpportunity(user, o.customerId, d.opportunityId);
+    // 币种未变时保留建单时锁定的历史汇率，不溯及篡改历史业绩与回款折算
+    const exchangeRate = d.currency === o.currency ? o.exchangeRate : rates[d.currency];
     await prisma.$transaction([
-      prisma.order.updateMany({ where: { tenantId: user.tenantId, id: o.id }, data: { ...header, opportunityId } }),
+      prisma.order.updateMany({ where: { tenantId: user.tenantId, id: o.id }, data: { ...baseHeader, exchangeRate, opportunityId } }),
       prisma.orderItem.deleteMany({ where: { orderId: o.id } }),
       prisma.orderItem.createMany({ data: items.map((it) => ({ ...it, orderId: o.id })) }),
     ]);
+    const prevConfirm = !!((pendingReq?.payload ?? {}) as { confirm?: boolean }).confirm;
     const tip = await applyApproval(
       user,
       o,
       { subtotal, discount: fees.discount },
       { approval: o.approval, subtotal: Number(o.subtotal), discount: Number(o.discount) },
+      prevConfirm,
     );
     await audit(user, {
       action: "update",
@@ -134,11 +175,15 @@ export async function saveOrderAction(_p: ActionState, fd: FormData): Promise<Sa
   if (!found?.access.edit) return denied("只能给自己（或下属）负责的客户建订单");
   const opportunityId = await checkOpportunity(user, d.customerId, d.opportunityId);
 
-  // 来源报价单：必须是同一个客户、且在自己的范围内
+  // 来源报价单：必须是同一个客户、在范围内、且未转单/未拒绝/未过期/未在待审或驳回态
   let quotation: { id: string; no: string; status: string } | null = null;
   if (d.quotationId) {
     const q = await db.quotation.findFirst({ where: { id: d.quotationId, customerId: d.customerId } });
-    if (q && (await docInScope(user, q.ownerId))) quotation = q;
+    if (!q || !(await docInScope(user, q.ownerId))) return denied("来源报价单不存在或无权访问");
+    if (q.status === "CONVERTED") return denied("该报价单已转为订单，请勿重复转单");
+    if (q.status === "REJECTED" || q.status === "EXPIRED") return denied("已拒绝或已失效的报价单不能直接转为订单");
+    if (q.approval === "PENDING" || q.approval === "REJECTED") return denied("报价单折扣审批未通过，不能转为订单");
+    quotation = q;
   }
 
   const pre = await docApprovalDecision(user, { subtotal, discount: fees.discount }, null);
@@ -149,7 +194,8 @@ export async function saveOrderAction(_p: ActionState, fd: FormData): Promise<Sa
     prisma.$transaction(async (tx) => {
       const o = await tx.order.create({
         data: {
-          ...header,
+          ...baseHeader,
+          exchangeRate: rates[d.currency],
           no,
           tenantId: user.tenantId,
           customerId: d.customerId,
@@ -161,7 +207,8 @@ export async function saveOrderAction(_p: ActionState, fd: FormData): Promise<Sa
         },
       });
       await tx.orderItem.createMany({ data: items.map((it) => ({ ...it, orderId: o.id })) });
-      if (quotation && quotation.status !== "CONVERTED") {
+      // 仅在订单正式确认（非草稿）时将报价单标记为已转订单，避免草稿删除导致报价单锁死
+      if (quotation && !draft) {
         await tx.quotation.updateMany({ where: { tenantId: user.tenantId, id: quotation.id }, data: { status: "CONVERTED" } });
       }
       return o;
@@ -227,17 +274,41 @@ const statusValues = ORDER_STATUSES.map((s) => s.value) as [string, ...string[]]
 
 export async function setOrderStatusAction(id: string, status: string): Promise<ActionState> {
   const user = await requireUser();
-  const o = await editableOrder(user, id);
+  const o = await editableOrderContent(user, id);
   if (!o) return denied();
+  if (!can(user, "order.edit") && !(o.status === "DRAFT" && (status === "CONFIRMED" || status === "CANCELLED"))) {
+    return denied("仅具备「编辑订单」权限的成员可执行此状态流转");
+  }
   if (!z.enum(statusValues).safeParse(status).success) return denied("状态不正确");
   if (o.status === status) return { ok: true };
   if ((o.approval === "PENDING" || o.approval === "REJECTED") && status !== "DRAFT" && status !== "CANCELLED") {
     return denied(o.approval === "PENDING" ? "订单折扣还在审批中，通过后才能往下走" : "订单折扣审批被驳回，请修改折扣后重新保存");
   }
-  await tenantDb(user.tenantId).order.updateMany({
+  // 禁止草稿/已取消订单直接跳到「已完成」，必须先确认
+  if ((o.status === "DRAFT" || o.status === "CANCELLED") && status === "COMPLETED") {
+    return denied("草稿或已取消的订单不能直接标记为「已完成」，请先确认订单");
+  }
+  const db = tenantDb(user.tenantId);
+  await db.order.updateMany({
     where: { id },
     data: { status: status as (typeof ORDER_STATUSES)[number]["value"] },
   });
+  // 草稿正式确认时同步将来源报价单标为 CONVERTED
+  if (o.status === "DRAFT" && status !== "CANCELLED" && o.quotationId) {
+    await db.quotation.updateMany({ where: { id: o.quotationId, status: { not: "CONVERTED" } }, data: { status: "CONVERTED" } });
+    revalidatePath(`/quotations/${o.quotationId}`);
+  }
+  // 取消订单时自动关闭关联的到港与逾期催款待办
+  if (status === "CANCELLED") {
+    await db.task.updateMany({
+      where: {
+        done: false,
+        kind: { in: ["arrival", "payment_overdue"] },
+        OR: [{ link: `/orders/${o.id}` }, { link: { startsWith: `/orders/${o.id}#` } }],
+      },
+      data: { done: true, doneAt: new Date() },
+    });
+  }
   await logActivity({
     tenantId: user.tenantId,
     customerId: o.customerId,
@@ -257,6 +328,8 @@ export async function setOrderStatusAction(id: string, status: string): Promise<
   const won = o.status === "DRAFT" && status !== "CANCELLED" && o.opportunityId ? await winOpportunity(user, o.opportunityId) : null;
   if (won) revalidatePath("/opportunities");
   revalidate(id, o.customerId);
+  revalidatePath("/payments");
+  revalidatePath("/shipments");
   return { ok: true, message: `已标记为「${orderStatus(status).label}」${won ? `，商机已移到「${won}」` : ""}` };
 }
 
@@ -264,20 +337,60 @@ export async function deleteOrderAction(id: string): Promise<ActionState> {
   const user = await requireUser();
   if (!can(user, "order.delete")) return denied();
   const db = tenantDb(user.tenantId);
-  const o = await db.order.findFirst({ where: { id } });
+  const o = await db.order.findFirst({
+    where: { id },
+    include: { _count: { select: { payments: true, shipments: true } } },
+  });
   if (!o || !(await docInScope(user, o.ownerId))) return denied();
-  await db.order.deleteMany({ where: { id } });
+  if (o._count.payments > 0) return denied("该订单已有收款记录，请先删除收款记录或将订单改为「已取消」");
+  if (o._count.shipments > 0) return denied("该订单已有发货批次，请先删除发货记录或将订单改为「已取消」");
+
+  await prisma.$transaction(async (tx) => {
+    await tx.order.deleteMany({ where: { tenantId: user.tenantId, id } });
+    // 关闭关联催款/到港任务，清理 TradeDoc 悬空 orderId
+    await tx.task.updateMany({
+      where: {
+        tenantId: user.tenantId,
+        done: false,
+        OR: [{ link: `/orders/${id}` }, { link: { startsWith: `/orders/${id}#` } }],
+      },
+      data: { done: true, doneAt: new Date() },
+    });
+    await tx.tradeDoc.updateMany({ where: { tenantId: user.tenantId, orderId: id }, data: { orderId: null } });
+    if (o.quotationId) {
+      const otherOrders = await tx.order.count({ where: { tenantId: user.tenantId, quotationId: o.quotationId } });
+      if (otherOrders === 0) {
+        await tx.quotation.updateMany({
+          where: { tenantId: user.tenantId, id: o.quotationId, status: "CONVERTED" },
+          data: { status: "ACCEPTED" },
+        });
+      }
+    }
+  });
   await clearDocApproval(user.tenantId, "order", id);
-  await audit(user, { action: "delete", entity: "order", entityId: id, entityName: o.no, summary: `删除了订单 ${o.no}（${formatAmount(Number(o.total), o.currency)}）` });
+  await audit(user, {
+    action: "delete",
+    entity: "order",
+    entityId: id,
+    entityName: o.no,
+    summary: `删除了订单 ${o.no}（${formatAmount(Number(o.total), o.currency)}）`,
+  });
   revalidate(undefined, o.customerId);
+  if (o.quotationId) revalidatePath(`/quotations/${o.quotationId}`);
   return { ok: true, message: `订单 ${o.no} 已删除` };
 }
 
 // ── 收款 ──
 
-async function refreshPaid(tenantId: string, orderId: string) {
-  const sum = await tenantDb(tenantId).orderPayment.aggregate({ where: { orderId }, _sum: { amount: true } });
-  await tenantDb(tenantId).order.updateMany({ where: { id: orderId }, data: { paidAmount: sum._sum.amount ?? 0 } });
+/** 在事务内重算订单已收/已核销总额（含勾选「我方承担/核销」的银行扣费） */
+async function refreshPaidInTx(tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], tenantId: string, orderId: string) {
+  const rows = await tx.$queryRaw<{ settled: string }[]>`
+    SELECT COALESCE(SUM("amount" + CASE WHEN "feeAbsorbed" THEN COALESCE("fee", 0) ELSE 0 END), 0)::text AS settled
+    FROM "OrderPayment"
+    WHERE "tenantId" = ${tenantId} AND "orderId" = ${orderId}`;
+  const settled = round2(Number(rows[0]?.settled ?? 0));
+  await tx.order.updateMany({ where: { tenantId, id: orderId }, data: { paidAmount: settled } });
+  return settled;
 }
 
 const paymentSchema = z.object({
@@ -289,6 +402,10 @@ const paymentSchema = z.object({
     .optional()
     .transform((v) => (v ? Number(v) : null))
     .pipe(z.number({ message: "手续费格式不正确" }).min(0, "不能为负").max(1e9).nullable()),
+  feeAbsorbed: z
+    .string()
+    .optional()
+    .transform((v) => v === "on" || v === "true" || v === "1"),
   receivedAt: z.string().min(1, "请选择收款日期"),
   method: optText(50),
   payer: optText(200),
@@ -296,12 +413,18 @@ const paymentSchema = z.object({
   remark: optText(500),
 });
 
-/** 回款单号 RC20261117-01：当天第几笔 */
-async function nextReceiptNo(tenantId: string, tz: string) {
+/** 回款单号 RC20261117-01：按数值取当天最大序号 + 1，防删除凭证后重号 */
+async function nextReceiptNoInTx(tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], tenantId: string, tz: string) {
   const day = dateInput(tz).replaceAll("-", "");
   const prefix = `RC${day}-`;
-  const n = await tenantDb(tenantId).orderPayment.count({ where: { no: { startsWith: prefix } } });
-  return `${prefix}${String(n + 1).padStart(2, "0")}`;
+  const rows = await tx.orderPayment.findMany({ where: { tenantId, no: { startsWith: prefix } }, select: { no: true } });
+  let max = 0;
+  for (const r of rows) {
+    if (!r.no) continue;
+    const n = Number(r.no.slice(prefix.length));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `${prefix}${String(max + 1).padStart(2, "0")}`;
 }
 
 export async function addPaymentAction(_p: ActionState, fd: FormData): Promise<ActionState> {
@@ -311,41 +434,64 @@ export async function addPaymentAction(_p: ActionState, fd: FormData): Promise<A
   const d = parsed.data;
   const o = await editableOrder(user, d.orderId);
   if (!o) return denied();
+  if (o.status === "DRAFT" || o.status === "CANCELLED") {
+    return denied(`订单处于「${orderStatus(o.status).label}」状态，无法登记收款`);
+  }
+  if (o.approval === "PENDING" || o.approval === "REJECTED") {
+    return denied("订单折扣审批未通过，暂不能登记收款");
+  }
   const receivedAt = parseLocalInput(d.receivedAt, user.timezone);
   if (!receivedAt) return { ok: false, fieldErrors: { receivedAt: ["日期格式不正确"] } };
   const amount = round2(d.amount);
-  // 水单只能挂这个客户（或没归属客户）的文件
-  const fileId = d.fileId
-    ? ((
-        await tenantDb(user.tenantId).crmFile.findFirst({
-          where: { id: d.fileId, OR: [{ customerId: o.customerId }, { customerId: null }] },
-          select: { id: true },
-        })
-      )?.id ?? null)
-    : null;
-  const no = await nextReceiptNo(user.tenantId, user.timezone);
-  await tenantDb(user.tenantId).orderPayment.create({
-    data: {
-      tenantId: user.tenantId,
-      orderId: o.id,
-      no,
-      amount,
-      fee: d.fee === null ? null : round2(d.fee),
-      payer: d.payer,
-      receivedAt,
-      method: d.method,
-      remark: d.remark,
-      fileId,
-      createdById: user.id,
-    },
+  const fee = d.fee === null ? null : round2(d.fee);
+  const feeAbsorbed = !!(fee && fee > 0 && d.feeAbsorbed);
+
+  // 水单只允许挂该客户的文件，或本人上传的临时文件（挂载时自动归档到该客户，确保财务/经理可正常打开）
+  let fileId: string | null = null;
+  if (d.fileId) {
+    const f = await tenantDb(user.tenantId).crmFile.findFirst({
+      where: { id: d.fileId, OR: [{ customerId: o.customerId }, { customerId: null, createdById: user.id }] },
+      select: { id: true, customerId: true },
+    });
+    if (f) {
+      fileId = f.id;
+      if (!f.customerId) {
+        await tenantDb(user.tenantId).crmFile.updateMany({ where: { id: f.id }, data: { customerId: o.customerId } });
+      }
+    }
+  }
+
+  const no = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-pay:${user.tenantId}:${o.id}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rc-no:${user.tenantId}`}))`;
+    const receiptNo = await nextReceiptNoInTx(tx, user.tenantId, user.timezone);
+    await tx.orderPayment.create({
+      data: {
+        tenantId: user.tenantId,
+        orderId: o.id,
+        no: receiptNo,
+        amount,
+        fee,
+        feeAbsorbed,
+        payer: d.payer,
+        receivedAt,
+        method: d.method,
+        remark: d.remark,
+        fileId,
+        createdById: user.id,
+      },
+    });
+    await refreshPaidInTx(tx, user.tenantId, o.id);
+    return receiptNo;
   });
-  await refreshPaid(user.tenantId, o.id);
+
+  const feeNote = feeAbsorbed && fee ? `，含银行扣费核销 ${formatAmount(fee, o.currency)}` : "";
   await logActivity({
     tenantId: user.tenantId,
     customerId: o.customerId,
     opportunityId: o.opportunityId,
     event: "payment",
-    content: `订单 ${o.no} 收款 ${formatAmount(amount, o.currency)}${d.method ? `（${d.method}）` : ""}`,
+    content: `订单 ${o.no} 收款 ${formatAmount(amount, o.currency)}${feeNote}${d.method ? `（${d.method}）` : ""}`,
     userId: user.id,
   });
   await audit(user, {
@@ -353,7 +499,7 @@ export async function addPaymentAction(_p: ActionState, fd: FormData): Promise<A
     entity: "payment",
     entityId: o.id,
     entityName: no,
-    summary: `订单 ${o.no} 登记收款 ${formatAmount(amount, o.currency)}（${no}${d.method ? `，${d.method}` : ""}）`,
+    summary: `订单 ${o.no} 登记收款 ${formatAmount(amount, o.currency)}${feeNote}（${no}${d.method ? `，${d.method}` : ""}）`,
   });
   revalidate(o.id, o.customerId);
   revalidatePath("/payments");
@@ -367,8 +513,11 @@ export async function deletePaymentAction(id: string): Promise<ActionState> {
   if (!p) return denied("收款记录不存在");
   const o = await editableOrder(user, p.orderId);
   if (!o) return denied();
-  await db.orderPayment.deleteMany({ where: { id } });
-  await refreshPaid(user.tenantId, o.id);
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-pay:${user.tenantId}:${o.id}`}))`;
+    await tx.orderPayment.deleteMany({ where: { tenantId: user.tenantId, id } });
+    await refreshPaidInTx(tx, user.tenantId, o.id);
+  });
   await audit(user, {
     action: "delete",
     entity: "payment",
@@ -398,6 +547,9 @@ export async function savePaymentPlanAction(orderId: string, rows: unknown): Pro
   const user = await requireUser();
   const o = await editableOrder(user, orderId);
   if (!o) return denied();
+  if (o.status === "DRAFT" || o.status === "CANCELLED") {
+    return denied(`订单处于「${orderStatus(o.status).label}」状态，无法设置收款计划`);
+  }
   const parsed = planSchema.safeParse(rows);
   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? "收款计划格式不正确" };
   const plans = parsed.data.map((p, sort) => ({

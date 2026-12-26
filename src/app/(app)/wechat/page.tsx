@@ -72,7 +72,7 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
               },
             },
             contact: { select: { name: true, nickname: true } },
-            messages: { orderBy: { timestamp: "asc" }, take: 200 },
+            messages: { orderBy: { timestamp: "desc" }, take: 200 },
           },
         })
       : null,
@@ -163,7 +163,7 @@ export default async function WechatPage({ searchParams }: PageProps<"/wechat">)
                 : null,
               pinnedAt: activeChat.pinnedAt?.toISOString() ?? null,
               archived: activeChat.archived,
-              messages: activeChat.messages.map((m) => ({
+              messages: [...activeChat.messages].reverse().map((m) => ({
                 id: m.id,
                 fromMe: m.fromMe,
                 senderName: m.senderName,

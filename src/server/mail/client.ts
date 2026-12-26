@@ -2,6 +2,7 @@ import "server-only";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import { decryptSecret } from "@/server/crypto";
+import { assertPublicHost } from "@/server/web";
 
 export type MailServerConfig = {
   email: string;
@@ -59,13 +60,21 @@ export const MAIL_PRESETS: { key: string; label: string; domains: string[]; imap
   { key: "zoho", label: "Zoho Mail", domains: ["zoho.com", "zohomail.com"], imap: ["imap.zoho.com", 993], smtp: ["smtp.zoho.com", 465, true] },
 ];
 
-/** 发信后是否需要手动把邮件存到「已发送」（Gmail / Office365 会自动保存） */
+/** 发信后是否需要手动把邮件存到「已发送」（主流邮箱服务商 SMTP 投递后会自动保存，避免重复） */
 export function smtpAutoSavesSent(smtpHost: string) {
-  return /gmail\.com$|googlemail\.com$|office365\.com$|outlook\.com$/i.test(smtpHost);
+  return /(?:^|\.)(gmail\.com|googlemail\.com|office365\.com|outlook\.com|qq\.com|163\.com|126\.com|qiye\.aliyun\.com|mxhichina\.com|zoho\.com|zoho\.eu|zoho\.in|zoho\.com\.cn|zohomail\.com|fastmail\.com|yahoo\.com)$/i.test(
+    smtpHost.trim(),
+  );
 }
 
-/** 连接测试：IMAP 登录 + SMTP 握手，返回中文错误 */
+/** 连接测试：SSRF 校验 + IMAP 登录 + SMTP 握手，返回中文错误 */
 export async function testMailConfig(c: MailServerConfig): Promise<string | null> {
+  try {
+    await assertPublicHost(c.imapHost);
+    await assertPublicHost(c.smtpHost);
+  } catch (e) {
+    return e instanceof Error ? e.message : "不允许连接到该服务器地址";
+  }
   const imap = imapClient(c);
   imap.on("error", () => {});
   try {

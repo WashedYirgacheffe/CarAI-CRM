@@ -65,6 +65,7 @@ export function orderStatus(v: string) {
 // ── 金额计算 ──
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+export const round3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
 export const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
 
 export type DocItemInput = {
@@ -99,10 +100,11 @@ export function convertPrice(price: number, from: string, to: string, rates: Rec
   return round4((price * a) / b);
 }
 
-/** 带两位小数的金额，单据上用 */
+/** 带小数位的金额，单据上用（JPY 按整数显示，与英文大写一致） */
 export function formatAmount(amount: number | string, currency?: string) {
   const n = typeof amount === "string" ? Number(amount) : amount;
-  const s = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+  const dec = currency && ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase()) ? 0 : 2;
+  const s = new Intl.NumberFormat("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }).format(n);
   return currency ? `${currency} ${s}` : s;
 }
 
@@ -171,7 +173,7 @@ function below1000(n: number): string {
 
 export function integerToWords(n: number): string {
   if (n === 0) return "ZERO";
-  const scales = ["", "THOUSAND", "MILLION", "BILLION"];
+  const scales = ["", "THOUSAND", "MILLION", "BILLION", "TRILLION"];
   const parts: string[] = [];
   for (let i = 0; n > 0 && i < scales.length; i++) {
     const chunk = n % 1000;
@@ -220,5 +222,6 @@ export function amountInWords(amount: number | string, currency: string) {
   const n = round2(raw);
   const whole = Math.floor(n);
   const cents = Math.round((n - whole) * 100);
-  return `SAY ${cur} ${integerToWords(whole)}${cents ? ` AND CENTS ${integerToWords(cents)}` : ""} ONLY`;
+  const minor = code === "GBP" ? "PENCE" : "CENTS";
+  return `SAY ${cur} ${integerToWords(whole)}${cents ? ` AND ${minor} ${integerToWords(cents)}` : ""} ONLY`;
 }

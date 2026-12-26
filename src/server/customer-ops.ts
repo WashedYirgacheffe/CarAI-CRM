@@ -9,24 +9,33 @@ import { moveToPoolQuery, refreshPoolDue } from "@/server/pool";
  */
 
 type Actor = { id: string; name: string; tenantId: string };
-export type CustomerRow = { id: string; name: string; owner?: { name: string } | null };
+export type CustomerRow = { id: string; name: string; ownerId?: string | null; owner?: { name: string } | null };
 
 /** 还在私海（有负责人）的客户 */
 export async function privateRows(tenantId: string, ids: string[]): Promise<CustomerRow[]> {
   return tenantDb(tenantId).customer.findMany({
     where: { id: { in: ids }, ownerId: { not: null } },
-    select: { id: true, name: true, owner: { select: { name: true } } },
+    select: { id: true, name: true, ownerId: true, owner: { select: { name: true } } },
   });
 }
 
 export async function transferCustomers(actor: Actor, rows: CustomerRow[], target: { id: string; name: string }, note = "") {
+  // 过滤掉本来就已经归属目标负责人的客户，避免产生「由 X 转为 X」的虚假日志
+  const effective = rows.filter((r) => r.ownerId !== target.id);
+  if (!effective.length) return;
+  const effIds = effective.map((r) => r.id);
   const now = new Date();
   await prisma.$transaction([
     prisma.$executeRaw`
       UPDATE "Customer" SET "prevOwnerId" = "ownerId", "ownerId" = ${target.id}, "assignedAt" = ${now}, "updatedAt" = ${now}
-      WHERE "tenantId" = ${actor.tenantId} AND "id" = ANY(${rows.map((r) => r.id)}) AND "ownerId" IS DISTINCT FROM ${target.id}`,
+      WHERE "tenantId" = ${actor.tenantId} AND "id" = ANY(${effIds}) AND "ownerId" IS DISTINCT FROM ${target.id}`,
+    // 同步迁移该客户名下进行中商机的负责人，防止新负责人无权编辑、旧负责人看板串户
+    prisma.opportunity.updateMany({
+      where: { tenantId: actor.tenantId, customerId: { in: effIds }, stage: { kind: "OPEN" } },
+      data: { ownerId: target.id },
+    }),
     prisma.activity.createMany({
-      data: rows.map((r) => ({
+      data: effective.map((r) => ({
         tenantId: actor.tenantId,
         customerId: r.id,
         type: "SYSTEM" as const,
@@ -36,10 +45,10 @@ export async function transferCustomers(actor: Actor, rows: CustomerRow[], targe
       })),
     }),
   ]);
-  await refreshPoolDue(actor.tenantId, rows.map((r) => r.id));
+  await refreshPoolDue(actor.tenantId, effIds);
   await audit(
     actor,
-    rows.map((r) => ({
+    effective.map((r) => ({
       action: "transfer",
       entity: "customer",
       entityId: r.id,
@@ -50,14 +59,16 @@ export async function transferCustomers(actor: Actor, rows: CustomerRow[], targe
 }
 
 export async function releaseCustomers(actor: Actor, rows: CustomerRow[], why: string, note = "") {
+  if (!rows.length) return;
+  const rowIds = rows.map((r) => r.id);
   const now = new Date();
   await prisma.$transaction([
-    moveToPoolQuery(
-      actor.tenantId,
-      rows.map((r) => r.id),
-      why,
-      now,
-    ),
+    moveToPoolQuery(actor.tenantId, rowIds, why, now),
+    // 退公海同步清空进行中商机的负责人（领取时再归属新负责人）
+    prisma.opportunity.updateMany({
+      where: { tenantId: actor.tenantId, customerId: { in: rowIds }, stage: { kind: "OPEN" } },
+      data: { ownerId: null },
+    }),
     prisma.activity.createMany({
       data: rows.map((r) => ({
         tenantId: actor.tenantId,

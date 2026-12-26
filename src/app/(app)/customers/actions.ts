@@ -7,7 +7,6 @@ import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser, type CurrentUser } from "@/server/auth";
 import { allMembers, scopeMembers, scopeOwnerIds } from "@/server/scope";
 import {
-  claimedToday,
   duplicateMessage,
   findDuplicates,
   getCustomerForUser,
@@ -358,28 +357,55 @@ async function takeFromPool(
   ownerId: string,
   event: "claimed" | "assigned",
   content: string,
-) {
+  limits?: { dailyLimit?: number; dailyStart?: Date; privateLimit?: number; privateLabel?: string },
+): Promise<string[]> {
+  const uniqIds = [...new Set(ids)];
+  if (!uniqIds.length) throw new Error("请先选择要操作的客户");
   const now = new Date();
-  // 用 ownerId: null 作条件，防止两人同时领取同一个客户
+  // 在事务内通过按用户级 advisory lock 串行化限额校验 + 原子 ownerId: null 抢占，防并发超限与伪造日志
   return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`pool:${user.tenantId}:${ownerId}`}))`;
     const free = await tx.customer.findMany({
-      where: { tenantId: user.tenantId, id: { in: ids }, ownerId: null },
+      where: { tenantId: user.tenantId, id: { in: uniqIds }, ownerId: null },
       select: { id: true },
     });
     const freeIds = free.map((f) => f.id);
+    if (!freeIds.length) throw new Error("所选客户已被他人领取或不在公海中，请刷新后重试");
+
+    if (limits?.dailyLimit && limits.dailyStart) {
+      const used = await tx.activity.count({
+        where: { tenantId: user.tenantId, userId: ownerId, event: "claimed", createdAt: { gte: limits.dailyStart } },
+      });
+      const left = limits.dailyLimit - used;
+      if (left <= 0) throw new Error(`今天的领取次数已用完（每天最多 ${limits.dailyLimit} 个）`);
+      if (freeIds.length > left) throw new Error(`今天还能领取 ${left} 个客户`);
+    }
+    if (limits?.privateLimit) {
+      const held = await tx.customer.count({ where: { tenantId: user.tenantId, ownerId } });
+      if (held + freeIds.length > limits.privateLimit) {
+        throw new Error(`${limits.privateLabel ?? "私海客户"}会超过上限（${limits.privateLimit} 个）`);
+      }
+    }
+
     const { count } = await tx.customer.updateMany({
       where: { tenantId: user.tenantId, id: { in: freeIds }, ownerId: null },
       data: { ownerId, assignedAt: now, poolEnteredAt: null, poolReason: null },
     });
     if (count !== freeIds.length) throw new Error("部分客户已被他人领取，请刷新后重试");
+    // 同步归属该客户名下进行中商机
+    await tx.opportunity.updateMany({
+      where: { tenantId: user.tenantId, customerId: { in: freeIds }, stage: { kind: "OPEN" } },
+      data: { ownerId },
+    });
     await tx.activity.createMany({
       data: freeIds.map((id) => ({ tenantId: user.tenantId, customerId: id, type: "SYSTEM" as const, event, content, userId: user.id })),
     });
-    return count;
+    return freeIds;
   });
 }
 
 async function auditCustomers(user: CurrentUser, ids: string[], action: string, summary: (name: string) => string) {
+  if (!ids.length) return;
   const rows = await tenantDb(user.tenantId).customer.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
   await audit(
     user,
@@ -391,20 +417,17 @@ export async function claimCustomersAction(ids: string[]): Promise<ActionState> 
   const user = await requireUser();
   if (!can(user, "pool.claim")) return denied();
   const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: user.tenantId } });
-  if (tenant.poolDailyClaimLimit) {
-    const used = await claimedToday(user.id, user.tenantId, dayRange(user.timezone).start);
-    const left = tenant.poolDailyClaimLimit - used;
-    if (left <= 0) return denied(`今天的领取次数已用完（每天最多 ${tenant.poolDailyClaimLimit} 个）`);
-    if (ids.length > left) return denied(`今天还能领取 ${left} 个客户`);
-  }
-  const limit = await privateLimitReached(user, user.id, ids.length);
-  if (limit) return denied(`私海客户会超过上限（${limit} 个）`);
   try {
-    const n = await takeFromPool(user, ids, user.id, "claimed", "从公海领取了客户");
-    await refreshPoolDue(user.tenantId, ids);
-    await auditCustomers(user, ids, "claim", (name) => `从公海领取了客户「${name}」`);
+    const claimedIds = await takeFromPool(user, ids, user.id, "claimed", "从公海领取了客户", {
+      dailyLimit: tenant.poolDailyClaimLimit || undefined,
+      dailyStart: dayRange(user.timezone).start,
+      privateLimit: tenant.privateCustomerLimit || undefined,
+      privateLabel: "私海客户",
+    });
+    await refreshPoolDue(user.tenantId, claimedIds);
+    await auditCustomers(user, claimedIds, "claim", (name) => `从公海领取了客户「${name}」`);
     revalidateCustomers();
-    return { ok: true, message: `已领取 ${n} 个客户` };
+    return { ok: true, message: `已领取 ${claimedIds.length} 个客户` };
   } catch (e) {
     return denied((e as Error).message);
   }
@@ -415,14 +438,16 @@ export async function assignPoolCustomersAction(ids: string[], toUserId: string)
   if (!can(user, "pool.assign")) return denied();
   const target = (await allMembers(user.tenantId)).find((m) => m.id === toUserId);
   if (!target) return denied("成员不存在或已停用");
-  const limit = await privateLimitReached(user, toUserId, ids.length);
-  if (limit) return denied(`${target.name} 的私海客户会超过上限（${limit} 个）`);
+  const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: user.tenantId } });
   try {
-    const n = await takeFromPool(user, ids, toUserId, "assigned", `把公海客户分配给 ${target.name}`);
-    await refreshPoolDue(user.tenantId, ids);
-    await auditCustomers(user, ids, "assign", (name) => `把公海客户「${name}」分配给 ${target.name}`);
+    const assignedIds = await takeFromPool(user, ids, toUserId, "assigned", `把公海客户分配给 ${target.name}`, {
+      privateLimit: tenant.privateCustomerLimit || undefined,
+      privateLabel: `${target.name} 的私海客户`,
+    });
+    await refreshPoolDue(user.tenantId, assignedIds);
+    await auditCustomers(user, assignedIds, "assign", (name) => `把公海客户「${name}」分配给 ${target.name}`);
     revalidateCustomers();
-    return { ok: true, message: `已分配 ${n} 个客户给 ${target.name}` };
+    return { ok: true, message: `已分配 ${assignedIds.length} 个客户给 ${target.name}` };
   } catch (e) {
     return denied((e as Error).message);
   }
@@ -447,11 +472,21 @@ export async function addFollowUpAction(_p: ActionState, fd: FormData): Promise<
   const found = await getCustomerForUser(user, customerId);
   if (!found?.access.edit) return denied("只有负责人（或其上级）可以写跟进");
 
+  let validOppId: string | null = null;
+  if (opportunityId) {
+    const opp = await tenantDb(user.tenantId).opportunity.findFirst({
+      where: { id: opportunityId, customerId },
+      select: { id: true },
+    });
+    if (!opp) return denied("关联的商机不存在或不属于该客户");
+    validOppId = opp.id;
+  }
+
   const next = parseLocalInput(nextFollowAt, user.timezone);
   const now = new Date();
   await prisma.$transaction([
     prisma.activity.create({
-      data: { tenantId: user.tenantId, customerId, opportunityId, type: "FOLLOW_UP", method, content, userId: user.id },
+      data: { tenantId: user.tenantId, customerId, opportunityId: validOppId, type: "FOLLOW_UP", method, content, userId: user.id },
     }),
     prisma.customer.updateMany({
       where: { tenantId: user.tenantId, id: customerId },
@@ -465,7 +500,7 @@ export async function addFollowUpAction(_p: ActionState, fd: FormData): Promise<
               title: `跟进 ${found.customer.name}`,
               dueAt: next,
               customerId,
-              opportunityId,
+              opportunityId: validOppId,
               ownerId: found.customer.ownerId ?? user.id,
               createdById: user.id,
             },

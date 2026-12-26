@@ -70,8 +70,14 @@ export function xmlUnescape(s: string) {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, h: string) => {
+      const cp = parseInt(h, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
+    .replace(/&#(\d+);/g, (m, d: string) => {
+      const cp = parseInt(d, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
     .replace(/&amp;/g, "&");
 }
 
@@ -97,7 +103,7 @@ export async function convertLegacyOffice(buf: Buffer, ext: "xls" | "doc"): Prom
       execFile(
         SOFFICE,
         [
-          `-env:UserInstallation=file://${path.join(os.tmpdir(), "crm-lo-profile")}`,
+          `-env:UserInstallation=file://${path.join(dir, "lo-profile")}`,
           "--headless",
           "--norestore",
           "--nologo",
@@ -131,10 +137,12 @@ export function parseSharedStrings(xml: string): string[] {
   const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
   let m: RegExpExecArray | null;
   while ((m = siRe.exec(xml))) {
+    // 剔除中日文注音 <rPh> 节点，避免把拼音/假名拼进正文
+    const body = m[1].replace(/<rPh\b[\s\S]*?<\/rPh>/g, "");
     let text = "";
     const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
     let tm: RegExpExecArray | null;
-    while ((tm = tRe.exec(m[1]))) text += xmlUnescape(tm[1]);
+    while ((tm = tRe.exec(body))) text += xmlUnescape(tm[1]);
     out.push(text);
   }
   return out;
@@ -159,7 +167,8 @@ export function parseWorkbookSheets(wbXml: string, relsXml: string): { name: str
     if (!name || !rid) continue;
     const rawTarget = relMap.get(rid);
     if (!rawTarget) continue;
-    const target = rawTarget.startsWith("xl/") ? rawTarget : `xl/${rawTarget.replace(/^\/+/, "")}`;
+    const clean = rawTarget.replace(/^\/+/, "");
+    const target = clean.startsWith("xl/") ? clean : `xl/${clean}`;
     sheets.push({ name: xmlUnescape(name), target });
   }
   return sheets;
@@ -186,17 +195,17 @@ export async function inspectXlsxStructure(buf: Buffer): Promise<ExtractedSheet[
     if (!xml) continue;
     const hasImages = /<drawing\b/.test(xml);
     const cells: ExtractedCell[] = [];
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
     let cm: RegExpExecArray | null;
     while ((cm = cellRe.exec(xml))) {
       const attrs = cm[1];
-      const inner = cm[2];
+      const inner = cm[2] ?? "";
       const ref = /\br="([A-Z]+\d+)"/.exec(attrs)?.[1];
       if (!ref) continue;
       const parsed = parseCellRef(ref);
       if (!parsed) continue;
       const t = /\bt="([^"]+)"/.exec(attrs)?.[1] ?? "";
-      const fMatch = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(inner);
+      const fMatch = /<f\b[^>]*?(?:\/>|>([\s\S]*?)<\/f>)/.exec(inner);
       const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(inner);
       let text = "";
       if (t === "s" && vMatch) {
@@ -221,7 +230,7 @@ export async function inspectXlsxStructure(buf: Buffer): Promise<ExtractedSheet[
           col: parsed.col,
           text: text.trim().slice(0, 400),
           isFormula: !!fMatch,
-          ...(fMatch ? { formula: xmlUnescape(fMatch[1]).slice(0, 120) } : {}),
+          ...(fMatch?.[1] ? { formula: xmlUnescape(fMatch[1]).slice(0, 120) } : {}),
         });
       }
     }
@@ -693,36 +702,46 @@ export function buildCellXml(ref: string, styleAttr: string, value: string, valu
 
 /** 替换或插入某行 XML 中的指定单元格（保留原 s="..." 样式索引） */
 export function setCellInRowXml(rowXml: string, ref: string, value: string, valueType: "string" | "number"): string {
+  const openRowXml = rowXml.endsWith("/>") ? `${rowXml.slice(0, -2).replace(/\s+$/, "")}></row>` : rowXml;
   const targetCol = colToIndex(parseCellRef(ref)!.col);
   // 匹配完整 <c r="REF"...>...</c> 或自闭合 <c r="REF".../>
   const existingRe = new RegExp(`<c\\b([^>]*?\\br="${ref}"[^>]*?)(?:/>|>([\\s\\S]*?)</c>)`);
-  const existing = existingRe.exec(rowXml);
+  const existing = existingRe.exec(openRowXml);
   if (existing) {
     const attrs = existing[1];
     const styleMatch = /\bs="(\d+)"/.exec(attrs);
     const styleAttr = styleMatch ? ` s="${styleMatch[1]}"` : "";
     const replacement = buildCellXml(ref, styleAttr, value, valueType);
-    return rowXml.slice(0, existing.index) + replacement + rowXml.slice(existing.index + existing[0].length);
+    return openRowXml.slice(0, existing.index) + replacement + openRowXml.slice(existing.index + existing[0].length);
   }
   // 该格原本不存在：按列序插入，保持 Excel 列序规范
   const newCell = buildCellXml(ref, "", value, valueType);
   const cellRe = /<c\b[^>]*\br="([A-Z]+)\d+"[^>]*>/g;
   let m: RegExpExecArray | null;
-  while ((m = cellRe.exec(rowXml))) {
+  while ((m = cellRe.exec(openRowXml))) {
     if (colToIndex(m[1]) > targetCol) {
-      return rowXml.slice(0, m.index) + newCell + rowXml.slice(m.index);
+      return openRowXml.slice(0, m.index) + newCell + openRowXml.slice(m.index);
     }
   }
-  return rowXml.replace(/<\/row>$/, `${newCell}</row>`);
+  return openRowXml.replace(/<\/row>$/, () => `${newCell}</row>`);
 }
 
 export function shiftRowXml(rowXml: string, oldRow: number, newRow: number, shiftThreshold?: number, delta?: number): string {
   let out = rowXml.replace(/^(<row\b[^>]*\br=")\d+(")/, `$1${newRow}$2`);
   out = out.replace(/(<c\b[^>]*\br="[A-Z]+)\d+(")/g, `$1${newRow}$2`);
-  // 更新公式里的行引用并清掉缓存 <v> 让 Excel 重算
-  out = out.replace(/(<f\b[^>]*>)([\s\S]*?)(<\/f>)(?:\s*<v>[\s\S]*?<\/v>)?/g, (_, a: string, f: string, b: string) => {
-    const nf = shiftThreshold !== undefined && delta !== undefined ? shiftFormulaRefs(f, shiftThreshold, delta) : remapRowFormula(f, oldRow, newRow);
-    return `${a}${nf}${b}`;
+  // 更新公式里的行引用并清掉缓存 <v> 让 Excel 重算；兼容自闭合共享公式 <f t="shared" si="0"/>
+  out = out.replace(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)(?:\s*<v>[\s\S]*?<\/v>)?/g, (full, fAttrs: string, fBody?: string) => {
+    if (fBody === undefined) return `<f${fAttrs}/>`;
+    const isClone = shiftThreshold === undefined || delta === undefined;
+    const nf = isClone ? remapRowFormula(fBody, oldRow, newRow) : shiftFormulaRefs(fBody, shiftThreshold, delta);
+    let attrs = fAttrs;
+    if (isClone && /\bt="shared"/.test(attrs)) {
+      // 克隆行不能重复声明共享公式主定义，退化为普通独立公式
+      attrs = attrs.replace(/\s+\bt="shared"/g, "").replace(/\s+\bref="[^"]*"/g, "").replace(/\s+\bsi="\d+"/g, "");
+    } else if (!isClone && /\bref="([^"]+)"/.test(attrs)) {
+      attrs = attrs.replace(/(\bref=")([^"]+)(")/, (_, p1: string, r: string, p3: string) => `${p1}${shiftRangeRef(r, shiftThreshold, delta)}${p3}`);
+    }
+    return `<f${attrs}>${nf}</f>`;
   });
   return out;
 }
@@ -741,20 +760,20 @@ export async function shiftSheetDrawings(
   const relsPath = `${dir}/_rels/${base}.rels`;
   const relsXml = await zip.file(relsPath)?.async("string");
   if (!relsXml) return;
-  const drawRe = /Target="([^"]*drawing[^"]*\.xml)"/g;
+  const drawRe = /Target="([^"]*drawing[^"]*\.xml)"/gi;
   const deltaEmu = Math.round(insertedHeightPt * 12700);
   let m: RegExpExecArray | null;
   while ((m = drawRe.exec(relsXml))) {
-    const drawPath = path.posix.normalize(path.posix.join(dir, m[1]));
+    const drawPath = m[1].startsWith("/") ? m[1].replace(/^\/+/, "") : path.posix.normalize(path.posix.join(dir, m[1]));
     const drawXml = await zip.file(drawPath)?.async("string");
     if (!drawXml) continue;
     const threshold0 = fromRow1Based - 1; // drawing 行号是 0-based
     const updated = drawXml.replace(
-      /<xdr:(?:twoCellAnchor|oneCellAnchor)\b[\s\S]*?<\/xdr:(?:twoCellAnchor|oneCellAnchor)>/g,
+      /<(?:xdr:)?(?:twoCellAnchor|oneCellAnchor)\b[\s\S]*?<\/(?:xdr:)?(?:twoCellAnchor|oneCellAnchor)>/g,
       (anchor) => {
-        const fromRowMatch = /<xdr:from>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>/.exec(anchor);
+        const fromRowMatch = /<(?:xdr:)?from>[\s\S]*?<(?:xdr:)?row>(\d+)<\/(?:xdr:)?row>/.exec(anchor);
         const shouldShiftY = fromRowMatch ? Number(fromRowMatch[1]) >= threshold0 : false;
-        let out = anchor.replace(/(<xdr:row>)(\d+)(<\/xdr:row>)/g, (_, a: string, r: string, b: string) => {
+        let out = anchor.replace(/(<(?:xdr:)?row>)(\d+)(<\/(?:xdr:)?row>)/g, (_, a: string, r: string, b: string) => {
           const n = Number(r);
           return `${a}${n >= threshold0 ? n + delta : n}${b}`;
         });
@@ -783,6 +802,8 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
   // 逐工作表处理：先动态扩充明细行并平移下方行号，再按平移后的行号写入单元格与费用行
   const sheetRowShifts = new Map<string, { afterRow: number; delta: number }[]>();
 
+  const rowReOf = (r: number) => new RegExp(`<row\\b[^>]*\\br="${r}"[^>]*?(?:\\/>|>[\\s\\S]*?<\\/row>)`);
+
   for (const tbl of mapping.itemsTables ?? []) {
     const target = sheetTargetMap.get(tbl.sheet);
     if (!target) continue;
@@ -796,12 +817,12 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
     if (extra > 0) {
       // 1. 提取作为克隆蓝本的明细行 XML
       const protoRowNum = tbl.startRow + tbl.sampleRowCount - 1;
-      const protoRe = new RegExp(`<row\\b[^>]*\\br="${protoRowNum}"[^>]*>[\\s\\S]*?<\\/row>`);
+      const protoRe = rowReOf(protoRowNum);
       const protoMatch = protoRe.exec(xml);
       if (protoMatch) {
         const protoXml = protoMatch[0];
-        // 2. 平移 tailStart 及以下所有行
-        xml = xml.replace(/<row\b[^>]*\br="(\d+)"[^>]*>[\s\S]*?<\/row>/g, (rowBlock, rStr: string) => {
+        // 2. 平移 tailStart 及以下所有行（兼容自闭合 <row/>）
+        xml = xml.replace(/<row\b[^>]*\br="(\d+)"[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g, (rowBlock, rStr: string) => {
           const r = Number(rStr);
           if (r >= tailStart) return shiftRowXml(rowBlock, r, r + extra, tailStart, extra);
           return rowBlock;
@@ -812,10 +833,49 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
           clones.push(shiftRowXml(protoXml, protoRowNum, protoRowNum + k));
         }
         xml = xml.replace(protoRe, (m) => m + clones.join(""));
-        // 4. 更新 mergeCells 与 dimension
-        xml = xml.replace(/(<mergeCell\b[^>]*\bref=")([^"]+)(")/g, (_, a: string, ref: string, b: string) => `${a}${shiftRangeRef(ref, tailStart, extra)}${b}`);
+        // 4. 扩展共享公式主定义范围（如果共享公式结束于 protoRowNum）
+        xml = xml.replace(/<f\b([^>]*?\bt="shared"[^>]*?\bref=")([A-Z]+)(\d+):([A-Z]+)(\d+)("[^>]*>)/g, (full, p1: string, c1: string, r1: string, c2: string, r2: string, p6: string) => {
+          const a1 = Number(r1);
+          const a2 = Number(r2);
+          return a1 >= tbl.startRow && a1 <= protoRowNum && a2 === protoRowNum
+            ? `${p1}${c1}${r1}:${c2}${a2 + extra}${p6}`
+            : full;
+        });
+        // 5. 扩展收口在最后样本行的聚合公式（如 SUM(I11:I12) -> SUM(I11:I15)）
+        xml = xml.replace(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/g, (full, fAttrs: string, fBody?: string) => {
+          if (fBody === undefined) return full;
+          const nf = fBody.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+):(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (rf, d1, c1, d2, r1, d3, c2, d4, r2) => {
+            const a1 = Number(r1);
+            const a2 = Number(r2);
+            return a1 >= tbl.startRow && a1 <= protoRowNum && a2 === protoRowNum
+              ? `${d1}${c1}${d2}${r1}:${d3}${c2}${d4}${a2 + extra}`
+              : rf;
+          });
+          return `<f${fAttrs}>${nf}</f>`;
+        });
+        // 6. 更新 mergeCells（复制样本行内横向合并区给新行 + 拉伸跨明细纵向合并 + 下移后续合并）与 dimension
+        const clonedMerges: string[] = [];
+        xml = xml.replace(/(<mergeCell\b[^>]*\bref=")([^"]+)(")/g, (_, a: string, ref: string, b: string) => {
+          const parts = ref.split(":");
+          const p1 = parts[0] ? parseCellRef(parts[0]) : null;
+          const p2 = parts[1] ? parseCellRef(parts[1]) : null;
+          if (p1 && p2) {
+            if (p1.row === protoRowNum && p2.row === protoRowNum) {
+              for (let k = 1; k <= extra; k++) {
+                clonedMerges.push(`<mergeCell ref="${p1.col}${protoRowNum + k}:${p2.col}${protoRowNum + k}"/>`);
+              }
+            } else if (p1.row >= tbl.startRow && p1.row < protoRowNum && p2.row === protoRowNum) {
+              return `${a}${p1.col}${p1.row}:${p2.col}${p2.row + extra}${b}`;
+            }
+          }
+          return `${a}${shiftRangeRef(ref, tailStart, extra)}${b}`;
+        });
+        if (clonedMerges.length) {
+          xml = xml.replace(/<\/mergeCells>/, () => `${clonedMerges.join("")}</mergeCells>`);
+          xml = xml.replace(/(<mergeCells\b[^>]*\bcount=")(\d+)(")/, (_, a: string, n: string, b: string) => `${a}${Number(n) + clonedMerges.length}${b}`);
+        }
         xml = xml.replace(/(<dimension\b[^>]*\bref=")([^"]+)(")/, (_, a: string, ref: string, b: string) => `${a}${shiftRangeRef(ref, tailStart, extra)}${b}`);
-        // 5. 同步平移页脚图片（公章/手签），含 QuickLook / Numbers 读取的 a:off y 偏移
+        // 7. 同步平移页脚图片（公章/手签），含 QuickLook / Numbers 读取的 a:off y 偏移
         const htMatch = /\bht="([\d.]+)"/.exec(protoXml);
         const protoHt = htMatch ? Number(htMatch[1]) : 18;
         await shiftSheetDrawings(zip, target, tailStart, extra, protoHt * extra);
@@ -825,11 +885,11 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
       }
     }
 
-    // 写入所有明细行（多出的样本行置空；保留公式列则更新缓存 <v> 方便微信/QuickLook 等只读预览也能立即显示金额）
+    // 写入所有明细行（多出的样本行置空；保留公式列按字段类型刷新缓存 <v> 或清除旧缓存）
     const totalRowsToTouch = Math.max(items.length, tbl.sampleRowCount);
     for (let i = 0; i < totalRowsToTouch; i++) {
       const rowNum = tbl.startRow + i;
-      const rowRe = new RegExp(`<row\\b[^>]*\\br="${rowNum}"[^>]*>[\\s\\S]*?<\\/row>`);
+      const rowRe = rowReOf(rowNum);
       const rowMatch = rowRe.exec(xml);
       if (!rowMatch) continue;
       let rowXml = rowMatch[0];
@@ -837,10 +897,15 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
       for (const colDef of tbl.columns) {
         const ref = `${colDef.col}${rowNum}`;
         if (colDef.preserveFormula) {
-          // 保留原公式 <f>，仅刷新缓存 <v> 为最新计算值
-          const valNum = it ? lineAmount(it) : 0;
-          const fCellRe = new RegExp(`(<c\\b[^>]*\\br="${ref}"[^>]*>[\\s\\S]*?<f\\b[^>]*>[\\s\\S]*?<\\/f>)(?:\\s*<v>[\\s\\S]*?<\\/v>)?([\\s\\S]*?<\\/c>)`);
-          rowXml = rowXml.replace(fCellRe, `$1<v>${valNum}</v>$2`);
+          // 保留原公式 <f>（含自闭合共享公式），按对应字段刷新缓存 <v> 或清空旧缓存由 Excel 重算
+          let valNum: number | null = null;
+          if (colDef.itemField === "lineAmount") {
+            valNum = it ? lineAmount(it) : 0;
+          } else if (colDef.itemField === "qty" || colDef.itemField === "unitPrice" || colDef.itemField === "cartons" || colDef.itemField === "nw" || colDef.itemField === "gw" || colDef.itemField === "cbm") {
+            valNum = it ? parseNum(it[colDef.itemField]) : 0;
+          }
+          const fCellRe = new RegExp(`(<c\\b[^>]*\\br="${ref}"[^>]*>[\\s\\S]*?<f\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/f>))(?:\\s*<v>[\\s\\S]*?<\\/v>)?([\\s\\S]*?<\\/c>)`);
+          rowXml = rowXml.replace(fCellRe, (_, p1: string, p2: string) => `${p1}${valNum !== null && Number.isFinite(valNum) ? `<v>${valNum}</v>` : ""}${p2}`);
           continue;
         }
         const val = it ? resolveItemValue(it, i, colDef.itemField, currency, colDef.valueType === "number") : "";
@@ -860,21 +925,41 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
     return r;
   };
 
-  // 写入附加费用行
+  // 写入附加费用行（支持多条费用逐行填入；若模板仅映射 1 行而数据有多条费用则合并汇总以免漏账）
+  const chargesList = data.charges ?? [];
+  const chargeRowsBySheet = new Map<string, typeof mapping.chargesRows>();
   for (const cr of mapping.chargesRows ?? []) {
-    const target = sheetTargetMap.get(cr.sheet);
-    if (!target) continue;
+    const list = chargeRowsBySheet.get(cr.sheet) ?? [];
+    list.push(cr);
+    chargeRowsBySheet.set(cr.sheet, list);
+  }
+  for (const [sheetName, crs] of chargeRowsBySheet) {
+    const target = sheetTargetMap.get(sheetName);
+    if (!target || !crs?.length) continue;
     let xml = await zip.file(target)?.async("string");
     if (!xml) continue;
-    const rowNum = shiftedRowOf(cr.sheet, cr.row);
-    const rowRe = new RegExp(`<row\\b[^>]*\\br="${rowNum}"[^>]*>[\\s\\S]*?<\\/row>`);
-    const rowMatch = rowRe.exec(xml);
-    if (!rowMatch) continue;
-    const charge = data.charges?.[0];
-    let rowXml = rowMatch[0];
-    rowXml = setCellInRowXml(rowXml, `${cr.labelCol}${rowNum}`, charge?.label ?? "", "string");
-    rowXml = setCellInRowXml(rowXml, `${cr.amountCol}${rowNum}`, charge?.amount ? String(parseNum(charge.amount)) : "", "number");
-    xml = xml.slice(0, rowMatch.index) + rowXml + xml.slice(rowMatch.index + rowMatch[0].length);
+    for (let idx = 0; idx < crs.length; idx++) {
+      const cr = crs[idx];
+      const rowNum = shiftedRowOf(cr.sheet, cr.row);
+      const rowRe = rowReOf(rowNum);
+      const rowMatch = rowRe.exec(xml);
+      if (!rowMatch) continue;
+      let label = "";
+      let amtStr = "";
+      if (crs.length === 1 && chargesList.length > 1) {
+        label = chargesList.map((c) => c.label).filter(Boolean).join(" + ");
+        const sumAmt = Math.round((chargesList.reduce((s, c) => s + parseNum(c.amount), 0) + Number.EPSILON) * 100) / 100;
+        amtStr = sumAmt ? String(sumAmt) : "";
+      } else {
+        const charge = chargesList[idx];
+        label = charge?.label ?? "";
+        amtStr = charge?.amount ? String(parseNum(charge.amount)) : "";
+      }
+      let rowXml = rowMatch[0];
+      rowXml = setCellInRowXml(rowXml, `${cr.labelCol}${rowNum}`, label, "string");
+      rowXml = setCellInRowXml(rowXml, `${cr.amountCol}${rowNum}`, amtStr, "number");
+      xml = xml.slice(0, rowMatch.index) + rowXml + xml.slice(rowMatch.index + rowMatch[0].length);
+    }
     zip.file(target, xml);
   }
 
@@ -896,7 +981,7 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
       const rowNum = shiftedRowOf(sheetName, parsed.row);
       const ref = `${parsed.col}${rowNum}`;
       const val = resolveFieldValue(data, c.field, c.dateStyle, c.pattern);
-      const rowRe = new RegExp(`<row\\b[^>]*\\br="${rowNum}"[^>]*>[\\s\\S]*?<\\/row>`);
+      const rowRe = rowReOf(rowNum);
       const rowMatch = rowRe.exec(xml);
       if (rowMatch) {
         const updatedRow = setCellInRowXml(rowMatch[0], ref, val, c.valueType ?? "string");
@@ -921,7 +1006,8 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
       if (ref) nums.set(ref, Number(nm[2]));
     }
 
-    const refreshed = xml.replace(/(<f\b[^>]*>)([\s\S]*?)(<\/f>)(?:\s*<v>[\s\S]*?<\/v>)?/g, (full, a: string, f: string, b: string) => {
+    const refreshed = xml.replace(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)(?:\s*<v>[\s\S]*?<\/v>)?/g, (full, fAttrs: string, f?: string) => {
+      if (f === undefined) return `<f${fAttrs}/>`;
       const sumMatch = /^SUM\(([A-Z]+)(\d+):([A-Z]+)(\d+)\)$/i.exec(f.trim());
       if (sumMatch && sumMatch[1].toUpperCase() === sumMatch[3].toUpperCase()) {
         const col = sumMatch[1].toUpperCase();
@@ -930,11 +1016,11 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
         let acc = 0;
         for (let r = r1; r <= r2; r++) acc += nums.get(`${col}${r}`) ?? 0;
         const val = Math.round((acc + Number.EPSILON) * 10000) / 10000;
-        return `${a}${f}${b}<v>${val}</v>`;
+        return `<f${fAttrs}>${f}</f><v>${val}</v>`;
       }
       // 保留刚刷新的单行乘积公式缓存（H11*G11）
       if (/^[A-Z]+\d+\*[A-Z]+\d+$/i.test(f.trim())) return full;
-      return `${a}${f}${b}`;
+      return `<f${fAttrs}>${f}</f>`;
     });
     zip.file(sh.target, refreshed);
   }
@@ -943,7 +1029,9 @@ export async function renderCustomXlsx(templateBuf: Buffer, mapping: TemplateMap
   let newWb = wbXml;
   if (/<calcPr\b/.test(newWb)) {
     newWb = newWb.replace(/<calcPr\b([^>]*?)\s*\/?>/, (m, attrs: string) =>
-      attrs.includes("fullCalcOnLoad") ? m : `<calcPr${attrs.replace(/\/$/, "")} fullCalcOnLoad="1"/>`,
+      /\bfullCalcOnLoad="[^"]*"/.test(attrs)
+        ? m.replace(/\bfullCalcOnLoad="[^"]*"/, 'fullCalcOnLoad="1"')
+        : `<calcPr${attrs.replace(/\/$/, "")} fullCalcOnLoad="1"/>`,
     );
   } else {
     newWb = newWb.replace(/<\/workbook>/, '<calcPr fullCalcOnLoad="1"/></workbook>');
@@ -973,7 +1061,8 @@ export function replaceParagraphTextPreservingStyle(pXml: string, newText: strin
     .map((line, i) => `${i > 0 ? "<w:br/>" : ""}<w:t xml:space="preserve">${xmlEscape(line)}</w:t>`)
     .join("");
   const textRun = newText ? `<w:r>${firstRPr}${runs}</w:r>` : "";
-  const openTag = /^<w:p\b[^>]*>/.exec(pXml)?.[0] ?? "<w:p>";
+  const rawOpen = /^<w:p\b[^>]*\/?>/.exec(pXml)?.[0] ?? "<w:p>";
+  const openTag = rawOpen.endsWith("/>") ? `${rawOpen.slice(0, -2).replace(/\s+$/, "")}>` : rawOpen;
   return `${openTag}${pPr}${textRun}${drawings}</w:p>`;
 }
 
@@ -986,6 +1075,9 @@ export async function renderCustomDocx(templateBuf: Buffer, mapping: TemplateMap
   if (!bodyMatch) throw new Error("无法解析 Word 正文");
   let body = bodyMatch[2];
   const currency = data.currency || "USD";
+
+  // 记录每张表格因扩充明细行导致的下方行偏移，供第 2 步修正 docxTargets 坐标
+  const tableRowShifts = new Map<number, { afterRow: number; delta: number }[]>();
 
   // 1. 先处理动态明细表格（如有）
   for (const tblMap of mapping.docxItemsTables ?? []) {
@@ -1002,6 +1094,9 @@ export async function renderCustomDocx(templateBuf: Buffer, mapping: TemplateMap
     if (extra > 0) {
       const clones = protoRow.content.repeat(extra);
       tblXml = tblXml.slice(0, protoRow.end) + clones + tblXml.slice(protoRow.end);
+      const list = tableRowShifts.get(tblMap.tableIdx) ?? [];
+      list.push({ afterRow: tblMap.startRow + tblMap.sampleRowCount, delta: extra });
+      tableRowShifts.set(tblMap.tableIdx, list);
     }
 
     const updatedRows = findBalancedTags(tblXml, "w:tr");
@@ -1021,13 +1116,26 @@ export async function renderCustomDocx(templateBuf: Buffer, mapping: TemplateMap
         if (!ps.length) continue;
         const val = it ? resolveItemValue(it, i, colDef.itemField, currency, false) : "";
         const newP = replaceParagraphTextPreservingStyle(ps[0].content, val);
-        const newTc = tc.content.slice(0, ps[0].start) + newP + tc.content.slice(ps[0].end);
+        // 清理该格多余样本段落，避免多行样本残留幽灵文字
+        let newTc = tc.content;
+        for (let pi = ps.length - 1; pi >= 1; pi--) {
+          newTc = newTc.slice(0, ps[pi].start) + newTc.slice(ps[pi].end);
+        }
+        newTc = newTc.slice(0, ps[0].start) + newP + newTc.slice(ps[0].end);
         trXml = trXml.slice(0, tc.start) + newTc + trXml.slice(tc.end);
       }
       tblXml = tblXml.slice(0, tr.start) + trXml + tblXml.slice(tr.end);
     }
     body = body.slice(0, tb.start) + tblXml + body.slice(tb.end);
   }
+
+  const shiftedDocxRow = (tableIdx: number, origRow: number) => {
+    let r = origRow;
+    for (const s of tableRowShifts.get(tableIdx) ?? []) {
+      if (origRow >= s.afterRow) r += s.delta;
+    }
+    return r;
+  };
 
   // 2. 替换映射的段落和表格单元格（统一收集替换区间后倒序替换，零偏移错乱）
   const targets = mapping.docxTargets ?? [];
@@ -1049,10 +1157,11 @@ export async function renderCustomDocx(templateBuf: Buffer, mapping: TemplateMap
       }
       const tm = /^t:(\d+):r:(\d+):c:(\d+):p:(\d+)$/.exec(tg.loc);
       if (tm) {
-        const tb = tables[Number(tm[1])];
+        const tableIdx = Number(tm[1]);
+        const tb = tables[tableIdx];
         if (!tb) continue;
         const rows = findBalancedTags(tb.content, "w:tr");
-        const tr = rows[Number(tm[2])];
+        const tr = rows[shiftedDocxRow(tableIdx, Number(tm[2]))];
         if (!tr) continue;
         const cells = findBalancedTags(tr.content, "w:tc");
         const tc = cells[Number(tm[3])];
@@ -1192,12 +1301,18 @@ export async function updateDocTemplateMapping(
   return updated ? toSummary(updated) : null;
 }
 
-export async function reanalyzeDocTemplate(tenantId: string, id: string, sheetName?: string | null): Promise<TradeDocTemplateSummary | null> {
+export async function reanalyzeDocTemplate(
+  tenantId: string,
+  id: string,
+  sheetName?: string | null,
+  overrideDocType?: DocType | "multi",
+): Promise<TradeDocTemplateSummary | null> {
   const db = tenantDb(tenantId);
   const existing = await db.tradeDocTemplate.findFirst({ where: { id } });
   if (!existing) return null;
   const buf = await getObject(existing.storageKey);
-  const docType = existing.docType === "multi" || isDocType(existing.docType) ? existing.docType : "pi";
+  const docType =
+    overrideDocType ?? (existing.docType === "multi" || isDocType(existing.docType) ? existing.docType : "pi");
   const nextSheet = sheetName !== undefined ? sheetName : existing.sheetName;
   const analyzed =
     existing.fileFormat === "docx"
@@ -1206,6 +1321,7 @@ export async function reanalyzeDocTemplate(tenantId: string, id: string, sheetNa
   await db.tradeDocTemplate.updateMany({
     where: { id },
     data: {
+      docType,
       sheetName: nextSheet || null,
       sheets: JSON.parse(JSON.stringify(analyzed.sheets)),
       mapping: JSON.parse(JSON.stringify(analyzed.mapping)),

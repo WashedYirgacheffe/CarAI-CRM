@@ -6,7 +6,7 @@ import { StatusBadge } from "@/components/crm/bits";
 import { Pager } from "@/components/crm/customer-filters";
 import { can, requireUser } from "@/server/auth";
 import { tenantDb } from "@/server/db";
-import { APPROVAL_KINDS } from "@/server/approvals";
+import { APPROVAL_KINDS, approvalScopeWhere } from "@/server/approvals";
 import type { Prisma } from "@/generated/prisma/client";
 import { formatDateTime } from "@/lib/crm";
 import { approvalStatus } from "@/lib/docs";
@@ -42,8 +42,13 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/approv
   const page = Math.max(1, Number(str("page")) || 1);
   const db = tenantDb(user.tenantId);
 
+  const scope = reviewer ? await approvalScopeWhere(user) : { requesterId: user.id };
   const where: Prisma.ApprovalRequestWhereInput =
-    tab === "todo" ? { status: "PENDING" } : tab === "done" ? { status: { in: ["APPROVED", "REJECTED"] } } : { requesterId: user.id };
+    tab === "todo"
+      ? { status: "PENDING", ...scope }
+      : tab === "done"
+        ? { status: { in: ["APPROVED", "REJECTED"] }, ...scope }
+        : { requesterId: user.id };
   const [total, rows, members, pending] = await Promise.all([
     db.approvalRequest.count({ where }),
     db.approvalRequest.findMany({
@@ -53,7 +58,7 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/approv
       take: PAGE_SIZE,
     }),
     db.user.findMany({ select: { id: true, name: true } }),
-    reviewer ? db.approvalRequest.count({ where: { status: "PENDING" } }) : 0,
+    reviewer ? db.approvalRequest.count({ where: { status: "PENDING", ...scope } }) : 0,
   ]);
   const nameOf = new Map(members.map((m) => [m.id, m.name]));
   const tz = user.timezone;

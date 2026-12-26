@@ -53,6 +53,18 @@ const SLIDES_EXT = ["pptx", "ppt", "pps", "ppsx", "odp", "key", "dps"];
 export function fileKind(name: string, mime = ""): FileKind {
   const ext = extOf(name);
   const m = mime.toLowerCase();
+  // 防扩展名与 MIME 错配（如 .svg/.html + image/png 或 .jpg + image/svg+xml）绕过安全处理
+  if (
+    ext === "svg" ||
+    ext === "html" ||
+    ext === "htm" ||
+    ext === "xhtml" ||
+    m.includes("svg") ||
+    m.includes("html") ||
+    m.includes("xhtml")
+  ) {
+    return "text";
+  }
   if (ext === "pdf" || m === "application/pdf") return "pdf";
   if (
     ["jpg", "jpeg", "png", "webp", "gif", "bmp"].includes(ext) ||

@@ -117,7 +117,7 @@ export default async function DashboardPage() {
   const trendTotal = trend.reduce((n, t) => n + t.value, 0);
   const pipeline = stages.map((st) => {
     const rows = oppByStage.filter((o) => o.stageId === st.id);
-    const amount = rows.reduce((n, o) => n + Number(o._sum.amount ?? 0) * (rates?.[o.currency] ?? 0), 0);
+    const amount = rows.reduce((n, o) => n + Number(o._sum.amount ?? 0) * (rates?.[o.currency] ?? 1), 0);
     return { label: st.name, value: rows.reduce((n, o) => n + o._count, 0), note: amount ? yuan(amount) : undefined };
   });
   const clockCountries = topCountries
@@ -166,7 +166,7 @@ export default async function DashboardPage() {
       : [],
     hero
       ? db.orderPayment.findMany({
-          where: { receivedAt: { gte: since60 }, order: docScope },
+          where: { receivedAt: { gte: since60 }, order: { ...docScope, status: notCounted } },
           select: { receivedAt: true, amount: true, order: { select: { exchangeRate: true } } },
         })
       : [],
@@ -178,10 +178,10 @@ export default async function DashboardPage() {
       ? db.activity.findMany({ where: { type: "FOLLOW_UP", userId: user.id, createdAt: { gte: heatSince } }, select: { createdAt: true } })
       : [],
     wantMsgs && canMail
-      ? db.mailMessage.findMany({ where: { account: { userId: user.id }, date: { gte: msgSince } }, select: { date: true, folder: true } })
+      ? db.mailMessage.findMany({ where: { folder: { in: ["INBOX", "SENT"] }, account: { userId: user.id }, date: { gte: msgSince } }, select: { date: true, folder: true } })
       : [],
     wantMsgs && canWa
-      ? db.waMessage.findMany({ where: { account: { userId: user.id }, timestamp: { gte: msgSince } }, select: { timestamp: true, fromMe: true } })
+      ? db.waMessage.findMany({ where: { status: { not: "FAILED" }, account: { userId: user.id }, timestamp: { gte: msgSince } }, select: { timestamp: true, fromMe: true } })
       : [],
     show("funnel")
       ? Promise.all([

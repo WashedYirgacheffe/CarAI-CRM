@@ -7,9 +7,11 @@ import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser } from "@/server/auth";
 import { encryptSecret } from "@/server/crypto";
 import { checkProxy, enqueueMatrixJob, logMatrixEvent, onlineDeviceIds, rotateRunnerToken } from "@/server/matrix";
-import { startTransfer } from "@/server/matrix-transfer";
+import { finishTransfer, startTransfer } from "@/server/matrix-transfer";
 import { cloudEnabledFor, kickCloud, legacyRunnerOnline } from "@/server/matrix-cloud";
 import { bindAccountToCurrentDevice, currentDevice } from "@/server/matrix-device";
+import { settleReplies } from "@/server/inbox";
+import { assertPublicHost } from "@/server/web";
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
 import { isMatrixPlatform, JOB_KIND, MATRIX_PLATFORMS, matrixPlatform, PROXY_PROTOCOLS, type MatrixPlatform } from "@/lib/matrix";
 import { parseCookies } from "@/lib/matrix-cookies";
@@ -39,7 +41,13 @@ function parseProxyLine(raw: string) {
   let port: number | undefined;
   if (v.includes("@")) {
     const [cred, addr] = [v.slice(0, v.lastIndexOf("@")), v.slice(v.lastIndexOf("@") + 1)];
-    [username, password] = cred.split(":");
+    const sep = cred.indexOf(":");
+    if (sep >= 0) {
+      username = cred.slice(0, sep);
+      password = cred.slice(sep + 1);
+    } else {
+      username = cred;
+    }
     [host, port] = splitHostPort(addr);
   } else {
     const parts = v.split(":");
@@ -83,6 +91,11 @@ export async function saveProxyAction(_: ActionState, fd: FormData): Promise<Act
   const host = line.host.trim();
   const port = d.port ? Number(d.port) : line.port;
   if (!/^[a-z0-9.-]+$/i.test(host) || !host.includes(".")) return { ok: false, fieldErrors: { host: ["地址不对，填 IP 或域名"] } };
+  try {
+    await assertPublicHost(host);
+  } catch (e) {
+    return { ok: false, fieldErrors: { host: [e instanceof Error ? e.message : "不允许使用内网或保留地址作为代理"] } };
+  }
   if (!port || !Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, fieldErrors: { port: ["端口在 1～65535 之间"] } };
   const protocol = line.protocol ?? d.protocol;
   const username = d.username || line.username || null;
@@ -330,11 +343,15 @@ export async function cancelJobAction(id: string): Promise<ActionState> {
   if (!job) return { ok: false, message: "任务不存在" };
   if (!canManage(user) && job.account.ownerId !== user.id) return { ok: false, message: "没有权限" };
   // 运行中的任务由运行器看到 canceled 后自己停下、关窗口
-  await prisma.matrixJob.updateMany({ where: { id, status: { in: ["queued", "running", "waiting"] } }, data: { status: "canceled", finishedAt: new Date() } });
-  if (job.kind === "login" && job.account.status === "pending") await prisma.matrixAccount.update({ where: { id: job.accountId }, data: { status: "new" } });
-  // 迁移取消：迁出前取消账号留在原处；迁入时取消新位置没有环境，要重新登录
-  if (job.kind === "export") await prisma.matrixAccount.update({ where: { id: job.accountId }, data: { statusNote: "迁移已取消" } });
-  if (job.kind === "import") await prisma.matrixAccount.update({ where: { id: job.accountId }, data: { status: "new", statusNote: "迁入已取消，需要重新登录" } });
+  const canceled = await prisma.matrixJob.updateMany({ where: { id, status: { in: ["queued", "running", "waiting"] } }, data: { status: "canceled", finishedAt: new Date() } });
+  if (canceled.count) {
+    if (job.kind === "login" && job.account.status === "pending") await prisma.matrixAccount.update({ where: { id: job.accountId }, data: { status: "new" } });
+    if (job.kind === "reply") await settleReplies(job.accountId, [], "回复任务已取消", { failQueued: true });
+    // 迁移取消：清理一次性加密密钥与 OSS 暂存分片，更新账号说明
+    if (job.kind === "export" || job.kind === "import") {
+      await finishTransfer(job, false, {}, "任务已被手动取消").catch(() => {});
+    }
+  }
   revalidatePath(PATH);
   return { ok: true, message: "已取消" };
 }

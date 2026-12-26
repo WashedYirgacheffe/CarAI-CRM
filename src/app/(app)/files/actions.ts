@@ -40,6 +40,7 @@ export async function saveAttachmentAction(p: {
   mailId?: string;
   attId?: string;
   category?: string;
+  note?: string;
 }) {
   const user = await requireUser();
   const r = await saveAttachment(user, p);
