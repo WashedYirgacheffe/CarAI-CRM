@@ -12,22 +12,27 @@ export const metadata: Metadata = { title: "新建营销序列" };
 export default async function NewSequencePage({ searchParams }: PageProps<"/marketing/new">) {
   const user = await requirePermission("mail.use");
   const db = tenantDb(user.tenantId);
+  const canViewProduct = can(user, "product.view");
   const [accounts, categories, products] = await Promise.all([
     db.mailAccount.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: "asc" },
       select: { id: true, email: true, displayName: true },
     }),
-    db.productCategory.findMany({
-      orderBy: { sort: "asc" },
-      select: { id: true, name: true, _count: { select: { products: true } } },
-    }),
-    db.product.findMany({
-      where: { status: "ACTIVE" },
-      orderBy: { updatedAt: "desc" },
-      take: 300,
-      select: { id: true, sku: true, name: true, nameEn: true, model: true, categoryId: true },
-    }),
+    canViewProduct
+      ? db.productCategory.findMany({
+          orderBy: { sort: "asc" },
+          select: { id: true, name: true, _count: { select: { products: true } } },
+        })
+      : Promise.resolve([]),
+    canViewProduct
+      ? db.product.findMany({
+          where: { status: "ACTIVE" },
+          orderBy: { updatedAt: "desc" },
+          take: 300,
+          select: { id: true, sku: true, name: true, nameEn: true, model: true, categoryId: true },
+        })
+      : Promise.resolve([]),
   ]);
   if (!accounts.length) redirect("/settings/mailboxes");
   const sp = await searchParams;

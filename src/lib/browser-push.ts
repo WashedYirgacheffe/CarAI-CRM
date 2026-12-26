@@ -84,6 +84,24 @@ async function uploadSubscription(sub: PushSubscription): Promise<number> {
   return data.count ?? 1;
 }
 
+const PUSH_OPT_OUT_KEY = "cc_push_disabled";
+
+function isPushOptedOut(): boolean {
+  try {
+    return typeof window !== "undefined" && localStorage.getItem(PUSH_OPT_OUT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setPushOptOut(disabled: boolean) {
+  try {
+    if (typeof window === "undefined") return;
+    if (disabled) localStorage.setItem(PUSH_OPT_OUT_KEY, "1");
+    else localStorage.removeItem(PUSH_OPT_OUT_KEY);
+  } catch {}
+}
+
 /** 主动申请浏览器通知权限并订阅 Web Push（后台推送） */
 export async function enableBrowserPush(): Promise<{
   ok: boolean;
@@ -94,6 +112,7 @@ export async function enableBrowserPush(): Promise<{
   if (typeof window === "undefined" || !("Notification" in window)) {
     return { ok: false, message: "当前浏览器不支持系统通知" };
   }
+  setPushOptOut(false);
   let permission = Notification.permission;
   if (permission === "default") {
     permission = await Notification.requestPermission();
@@ -145,8 +164,9 @@ export async function enableBrowserPush(): Promise<{
   }
 }
 
-/** 取消当前浏览器的后台推送订阅 */
-export async function disableBrowserPush(): Promise<{ ok: boolean; message: string }> {
+/** 取消当前浏览器的后台推送订阅（persistOptOut=true 记住用户手动关闭偏好，刷新页面不自动重连） */
+export async function disableBrowserPush(opts: { persistOptOut?: boolean } = {}): Promise<{ ok: boolean; message: string }> {
+  if (opts.persistOptOut !== false) setPushOptOut(true);
   if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
     return { ok: true, message: "已关闭" };
   }
@@ -168,9 +188,10 @@ export async function disableBrowserPush(): Promise<{ ok: boolean; message: stri
 }
 
 let syncedOnce = false;
-/** 如果用户已经授过浏览器通知权限，静默同步一次 Service Worker 与 Web Push 订阅 */
+/** 如果用户已经授过浏览器通知权限且未手动关闭，静默同步一次 Service Worker 与 Web Push 订阅 */
 export async function syncExistingPushSubscription() {
   if (syncedOnce || typeof window === "undefined" || !("Notification" in window)) return;
+  if (isPushOptedOut()) return;
   if (Notification.permission !== "granted") return;
   if (!window.isSecureContext || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
   syncedOnce = true;

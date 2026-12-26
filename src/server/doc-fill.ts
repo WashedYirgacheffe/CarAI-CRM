@@ -92,9 +92,29 @@ function toHex(rgb?: string) {
 
 type XfStyle = { b?: boolean; fs?: number; fc?: string; bg?: string; a?: "l" | "c" | "r"; bd?: [boolean, boolean, boolean, boolean]; w?: boolean };
 
-function parseStyles(xml: string | undefined): XfStyle[] {
-  if (!xml) return [];
+function isExcelDateNumFmt(numFmtId: number, customFmts: Map<number, string>): boolean {
+  // Excel 内置日期/时间格式 ID：14-22、27-36（中日韩日期）、45-47、50-58
+  if ((numFmtId >= 14 && numFmtId <= 22) || (numFmtId >= 27 && numFmtId <= 36) || (numFmtId >= 45 && numFmtId <= 47) || (numFmtId >= 50 && numFmtId <= 58)) {
+    return true;
+  }
+  const code = customFmts.get(numFmtId);
+  if (!code) return false;
+  // 去掉双引号文本和方括号颜色/区域前缀，仅检查日期/时间占位符且不包含数字金额符号
+  const cleaned = code.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "");
+  return /[ymdhs]/i.test(cleaned) && !/[#0?]/.test(cleaned);
+}
+
+function parseStyles(xml: string | undefined): { styles: XfStyle[]; dateStyles: Set<number> } {
+  const dateStyles = new Set<number>();
+  if (!xml) return { styles: [], dateStyles };
   const section = (tag: string) => new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`).exec(xml)?.[1] ?? "";
+
+  const customFmts = new Map<number, string>();
+  for (const nf of section("numFmts").match(/<numFmt\b[^>]*\/?>/g) ?? []) {
+    const id = Number(attr(nf, "numFmtId") ?? -1);
+    const code = attr(nf, "formatCode");
+    if (id >= 0 && code) customFmts.set(id, xmlUnescape(code));
+  }
 
   const fonts: { b: boolean; fs?: number; fc?: string }[] = [];
   for (const f of section("fonts").match(/<font\b[^>]*?(?:\/>|>[\s\S]*?<\/font>)/g) ?? []) {
@@ -119,6 +139,8 @@ function parseStyles(xml: string | undefined): XfStyle[] {
     const font = fonts[Number(attr(head, "fontId") ?? 0)];
     const bg = fills[Number(attr(head, "fillId") ?? 0)];
     const bd = borders[Number(attr(head, "borderId") ?? 0)];
+    const numFmtId = Number(attr(head, "numFmtId") ?? 0);
+    if (isExcelDateNumFmt(numFmtId, customFmts)) dateStyles.add(out.length);
     const al = /<alignment\b[^>]*>/.exec(xf)?.[0] ?? "";
     const h = attr(al, "horizontal");
     const st: XfStyle = {};
@@ -133,7 +155,7 @@ function parseStyles(xml: string | undefined): XfStyle[] {
     if (attr(al, "wrapText") === "1" || attr(al, "wrapText") === "true") st.w = true;
     out.push(st);
   }
-  return out;
+  return { styles: out, dateStyles };
 }
 
 async function sheetImages(zip: JSZip, sheetTarget: string): Promise<FillImage[]> {
@@ -228,7 +250,7 @@ export async function buildXlsxModel(buf: Buffer, preferSheet?: string | null): 
   if (!sheets.length) throw new Error("模板里没有工作表");
   const ssXml = await zip.file("xl/sharedStrings.xml")?.async("string");
   const ss = ssXml ? parseSharedStrings(ssXml) : [];
-  const styles = parseStyles(await zip.file("xl/styles.xml")?.async("string"));
+  const { styles, dateStyles } = parseStyles(await zip.file("xl/styles.xml")?.async("string"));
 
   // 默认选「内容最多」的工作表（多表模板时用户也可以在话里指定）
   let chosen = sheets.find((s) => s.name === preferSheet) ?? null;
@@ -273,17 +295,19 @@ export async function buildXlsxModel(buf: Buffer, preferSheet?: string | null): 
       const t = attr(cHead, "t") ?? "";
       const f = /<f\b[^>]*>([\s\S]*?)<\/f>|<f\b[^>]*\/>/.exec(cXml);
       const v = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(cXml)?.[1];
+      const styleIdx = Number(attr(cHead, "s") ?? 0);
+      const isDateCell = dateStyles.has(styleIdx);
       let text = "";
       if (t === "s" && v !== undefined) text = ss[Number(v)] ?? "";
       else if (t === "inlineStr") text = [...cXml.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((x) => xmlUnescape(x[1])).join("");
       else if (v !== undefined) {
         text = xmlUnescape(v);
-        if (!t && /^\d{5}(\.\d+)?$/.test(text)) {
+        if (!t && isDateCell && /^\d{5}(\.\d+)?$/.test(text)) {
           const iso = excelSerialToIso(Number(text));
           if (iso) text = iso;
         } else if (!t && /^-?\d+\.\d{5,}$/.test(text)) text = String(Math.round(Number(text) * 100) / 100);
       }
-      const st = styles[Number(attr(cHead, "s") ?? 0)] ?? {};
+      const st = styles[styleIdx] ?? {};
       const hasLook = !!(st.bd || st.bg);
       // 只有引用其他格子的才算公式（=6.75*6.6 这种常数式当普通值，可以被覆盖）
       const isFx = !!f && (/<f\b[^>]*\/>/.test(f[0]) || /\$?[A-Z]{1,3}\$?\d+/.test(f[1] ?? ""));
@@ -564,9 +588,10 @@ function writeCell(rowXml: string, ref: string, value: string, asNumber: boolean
     const s = attr(head, "s");
     const styleAttr = s ? ` s="${s}"` : "";
     const f = /<f\b[^>]*>[\s\S]*?<\/f>|<f\b[^>]*\/>/.exec(cXml)?.[0];
+    const isRefFormula = !!f && (/<f\b[^>]*\/>/.test(f) || /\$?[A-Z]{1,3}\$?\d+/.test(f.replace(/<[^>]+>/g, "")));
     let next: string;
-    if (f && /\$?[A-Z]{1,3}\$?\d+/.test(f.replace(/<[^>]+>/g, ""))) {
-      // 引用其他格子的公式（H11*G11、SUM）保留，只刷新缓存值
+    if (isRefFormula) {
+      // 引用其他格子的公式（H11*G11、SUM、自闭合共享公式）保留，只刷新缓存值
       const n = Number(value.replace(/,/g, ""));
       next = `<c r="${ref}"${styleAttr}>${f}${value && Number.isFinite(n) ? `<v>${n}</v>` : ""}</c>`;
     } else {
@@ -584,7 +609,7 @@ function writeCell(rowXml: string, ref: string, value: string, asNumber: boolean
     const p = r ? parseCellRef(r) : null;
     if (p && colToIndex(p.col) > target) return row.slice(0, m.index) + cell + row.slice(m.index);
   }
-  row = row.replace(/<\/row>$/, `${cell}</row>`);
+  row = row.replace(/<\/row>$/, () => `${cell}</row>`);
   return row;
 }
 
@@ -612,7 +637,11 @@ async function finalizeWorkbook(zip: JSZip) {
   const wbXml = (await zip.file("xl/workbook.xml")?.async("string")) ?? "";
   let wb = wbXml;
   if (/<calcPr\b/.test(wb)) {
-    wb = wb.replace(/<calcPr\b([^>]*?)\s*\/?>/, (m, a: string) => (a.includes("fullCalcOnLoad") ? m : `<calcPr${a.replace(/\/$/, "")} fullCalcOnLoad="1"/>`));
+    wb = wb.replace(/<calcPr\b([^>]*?)\s*\/?>/, (m, a: string) =>
+      /\bfullCalcOnLoad="[^"]*"/.test(a)
+        ? m.replace(/\bfullCalcOnLoad="[^"]*"/, 'fullCalcOnLoad="1"')
+        : `<calcPr${a.replace(/\/$/, "")} fullCalcOnLoad="1"/>`,
+    );
   } else if (/<(oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishObjects|extLst)\b/.test(wb)) {
     wb = wb.replace(/<(oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishObjects|extLst)\b/, '<calcPr fullCalcOnLoad="1"/><$1');
   } else {
@@ -657,15 +686,23 @@ export async function applyXlsxFill(
         const r = rowNumOf(rowXml);
         return r >= tailStart ? shiftRowXml(rowXml, r, r + extra, tailStart, extra) : rowXml;
       });
-      // 样本行之外、引用下移区域的公式也要平移（比如表头上方的汇总格）
+      // 样本行之外、引用下移区域的公式也要平移（比如表头上方的汇总格）；兼容自闭合 <f/>
       xml = xml.replace(ROW_RE, (rowXml) => {
         const r = rowNumOf(rowXml);
         if (r >= tailStart + extra) return rowXml;
-        return rowXml.replace(/(<f\b[^>]*>)([\s\S]*?)(<\/f>)/g, (_, a: string, f: string, b: string) => `${a}${shiftFormulaRefs(f, tailStart, extra)}${b}`);
+        return rowXml.replace(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/g, (full, fAttrs: string, f?: string) =>
+          f === undefined ? full : `<f${fAttrs}>${shiftFormulaRefs(f, tailStart, extra)}</f>`,
+        );
       });
       const clones = Array.from({ length: extra }, (_, k) => shiftRowXml(proto, protoNum, protoNum + k + 1));
       const at = findRow(xml, protoNum)!;
       xml = xml.slice(0, at.end) + clones.join("") + xml.slice(at.end);
+      // 扩展共享公式主定义范围（如果共享公式结束于最后一个样本行）
+      xml = xml.replace(/<f\b([^>]*?\bt="shared"[^>]*?\bref=")([A-Z]+)(\d+):([A-Z]+)(\d+)("[^>]*>)/g, (full, p1: string, c1: string, r1: string, c2: string, r2: string, p6: string) => {
+        const a1 = Number(r1);
+        const a2 = Number(r2);
+        return a1 >= table.start && a1 <= protoNum && a2 === protoNum ? `${p1}${c1}${r1}:${c2}${a2 + extra}${p6}` : full;
+      });
       // 合并区：下移；样本行里的合并区复制给新行
       const protoMerges: string[] = [];
       xml = xml.replace(/(<mergeCell\b[^>]*\bref=")([^"]+)(")/g, (_, a: string, ref: string, b: string) => {
@@ -676,17 +713,18 @@ export async function applyXlsxFill(
         return `${a}${shiftRangeRef(ref, tailStart, extra)}${b}`;
       });
       if (protoMerges.length) {
-        xml = xml.replace(/<\/mergeCells>/, `${protoMerges.join("")}</mergeCells>`);
+        xml = xml.replace(/<\/mergeCells>/, () => `${protoMerges.join("")}</mergeCells>`);
         xml = xml.replace(/(<mergeCells\b[^>]*\bcount=")(\d+)(")/, (_, a: string, n: string, b: string) => `${a}${Number(n) + protoMerges.length}${b}`);
       }
       // 汇总公式：SUM(I11:I12) 这类正好收在最后一个样本行的区间，扩到新的最后一行
-      xml = xml.replace(/(<f\b[^>]*>)([\s\S]*?)(<\/f>)/g, (_, a: string, f: string, b: string) => {
-        const nf = f.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+):(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (full, d1, c1, d2, r1, d3, c2, d4, r2) => {
+      xml = xml.replace(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/g, (full, fAttrs: string, f?: string) => {
+        if (f === undefined) return full;
+        const nf = f.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+):(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (rf, d1, c1, d2, r1, d3, c2, d4, r2) => {
           const a1 = Number(r1);
           const a2 = Number(r2);
-          return a1 >= table.start && a1 <= protoNum && a2 === protoNum ? `${d1}${c1}${d2}${r1}:${d3}${c2}${d4}${a2 + extra}` : full;
+          return a1 >= table.start && a1 <= protoNum && a2 === protoNum ? `${d1}${c1}${d2}${r1}:${d3}${c2}${d4}${a2 + extra}` : rf;
         });
-        return `${a}${nf}${b}`;
+        return `<f${fAttrs}>${nf}</f>`;
       });
       xml = xml.replace(/(<dimension\b[^>]*\bref=")([^"]+)(")/, (_, a: string, ref: string, b: string) => `${a}${shiftRangeRef(ref, tailStart, extra)}${b}`);
       const ht = Number(attr(/^<row\b[^>]*>/.exec(proto)?.[0] ?? "", "ht") ?? 15);

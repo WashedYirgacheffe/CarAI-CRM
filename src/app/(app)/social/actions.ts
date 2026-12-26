@@ -63,16 +63,17 @@ export async function saveBioAction(_: ActionState, fd: FormData): Promise<Actio
   } catch {
     return { ok: false, message: "链接数据格式不对" };
   }
+  const tenantFileRe = new RegExp(`^\\/api\\/files\\/${user.tenantId}\\/[a-z0-9]+\\.(jpg|png|webp|gif|avif|bmp|heic|heif|ico)$`, "i");
   const links = [];
   for (const l of parseBioLinks(raw).slice(0, 30)) {
     let url = l.url.trim();
     if (url && !/^(mailto:|tel:)/i.test(url)) url = normalizeSocialUrl(url) ?? "";
     if (l.kind === "link" && !url) return { ok: false, message: `「${l.label || platformInfo(l.platform).label}」的链接格式不对` };
     if (l.kind === "qr" && !url && !l.image) return { ok: false, message: `二维码「${l.label || "未命名"}」要上传图片或填链接` };
-    const image = l.image && /^\/api\/files\/[a-z0-9]+\/[a-z0-9]+\.(jpg|png|webp|gif)$/.test(l.image) ? l.image : null;
+    const image = l.image && tenantFileRe.test(l.image) ? l.image : null;
     links.push({ ...l, url, label: l.label.trim().slice(0, 40), image });
   }
-  const avatar = d.avatar && /^\/api\/files\/[a-z0-9]+\/[a-z0-9]+\.(jpg|png|webp|gif)$/.test(d.avatar) ? d.avatar : null;
+  const avatar = d.avatar && tenantFileRe.test(d.avatar) ? d.avatar : null;
 
   await tenantDb(user.tenantId).bioPage.updateMany({
     where: { id: page.id },

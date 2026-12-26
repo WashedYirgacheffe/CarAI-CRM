@@ -8,6 +8,8 @@ export async function GET(_req: NextRequest, ctx: RouteContext<"/s/img/[token]">
   const { token } = await ctx.params;
   const payload = readShareToken("img", token);
   const key = payload ? Buffer.from(payload, "base64url").toString("utf8") : null;
-  if (!key || !/^[a-z0-9]+\/[a-z0-9]+\.(jpg|png|webp|gif|mp4|webm|mov)$/.test(key)) return new Response("Not found", { status: 404 });
+  if (!key || !/^[a-z0-9]+\/[a-z0-9]+\.(jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff|heic|heif|ico|mp4|webm|mov|m4v|ogv|mkv)$/i.test(key)) {
+    return new Response("Not found", { status: 404 });
+  }
   return serveObject(key, { contentType: MIME_OF[key.split(".").pop()!] ?? "application/octet-stream" });
 }

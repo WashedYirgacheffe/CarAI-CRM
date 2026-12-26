@@ -5,6 +5,7 @@ import { BarChart3, ChevronLeft } from "@/components/icons";
 import { StatusBadge } from "@/components/crm/bits";
 import { can, requirePermission } from "@/server/auth";
 import { tenantDb } from "@/server/db";
+import { scopeOwnerIds } from "@/server/scope";
 import { aiConfigured } from "@/server/ai";
 import { productShareUrl } from "@/server/share";
 import { productPayload } from "@/server/share-track";
@@ -25,10 +26,11 @@ export default async function ProductPage({ params }: PageProps<"/products/[id]"
   const user = await requirePermission("product.view");
   const { id } = await params;
   const db = tenantDb(user.tenantId);
+  const visibleOwners = await scopeOwnerIds(user);
   const [p, categories, stats] = await Promise.all([
     db.product.findFirst({ where: { id }, include: { category: { select: { name: true } } } }),
     db.productCategory.findMany({ orderBy: { sort: "asc" }, select: { id: true, name: true } }),
-    productStats(user.tenantId, id),
+    productStats(user.tenantId, id, new Date(), visibleOwners),
   ]);
   if (!p) notFound();
   const manage = can(user, "product.manage");

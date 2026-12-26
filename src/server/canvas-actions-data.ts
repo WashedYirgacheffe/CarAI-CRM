@@ -2,6 +2,7 @@ import "server-only";
 import { prisma, tenantDb } from "@/server/db";
 import { can, type CurrentUser } from "@/server/auth";
 import { getCustomerForUser } from "@/server/customers";
+import { canUseInbox, threadScope } from "@/server/inbox";
 import { allMembers, inScope, scopeMembers, scopeOwnerIds } from "@/server/scope";
 import {
   countryName,
@@ -217,6 +218,7 @@ export async function prepareDataAction(
         groupId: c.groupId ?? "",
         star: String(c.star),
         tags: c.tags.join(","),
+        ...(c.companyPending ? { companyPending: "1" } : {}),
       };
       const next = { ...cur };
       const changes: ActionCard["fields"] = [];
@@ -610,6 +612,8 @@ export async function prepareDataAction(
     // ── 报价单 / 订单 ──
     case "set_quotation_status":
     case "delete_quotation": {
+      if (kind === "delete_quotation" && !can(user, "quotation.delete")) return "用户没有删除报价单的权限";
+      if (kind === "set_quotation_status" && !can(user, "quotation.edit")) return "用户没有修改报价单的权限";
       const q = await db.quotation.findFirst({
         where: { id: str(p.quotationId) },
         include: { customer: { select: { name: true } } },
@@ -649,6 +653,8 @@ export async function prepareDataAction(
     }
     case "set_order_status":
     case "delete_order": {
+      if (kind === "delete_order" && !can(user, "order.delete")) return "用户没有删除订单的权限";
+      if (kind === "set_order_status" && !can(user, "order.edit")) return "用户没有修改订单的权限";
       const o = await db.order.findFirst({
         where: { id: str(p.orderId) },
         include: { customer: { select: { name: true } } },
@@ -686,6 +692,8 @@ export async function prepareDataAction(
     // ── 商机 ──
     case "move_opportunity":
     case "delete_opportunity": {
+      if (kind === "move_opportunity" && !can(user, "opportunity.edit")) return "用户没有编辑商机的权限";
+      if (kind === "delete_opportunity" && !can(user, "opportunity.delete")) return "用户没有删除商机的权限";
       const o = await db.opportunity.findFirst({
         where: { id: str(p.opportunityId) },
         include: {
@@ -745,6 +753,7 @@ export async function prepareDataAction(
         sku,
         name,
         nameEn: has(p, "nameEn") ? str(p.nameEn, 200) : (old?.nameEn ?? ""),
+        categoryId: has(p, "categoryId") ? str(p.categoryId, 60) : (old?.categoryId ?? ""),
         model: has(p, "model") ? str(p.model, 100) : (old?.model ?? ""),
         spec: has(p, "spec") ? str(p.spec, 2000) : (old?.spec ?? ""),
         unit,
@@ -753,8 +762,16 @@ export async function prepareDataAction(
         costPrice: has(p, "costPrice") ? str(p.costPrice, 30) : old?.costPrice != null ? String(Number(old.costPrice)) : "",
         moq: has(p, "moq") ? str(p.moq, 20) : old?.moq != null ? String(old.moq) : "",
         hsCode: has(p, "hsCode") ? str(p.hsCode, 20) : (old?.hsCode ?? ""),
+        cartonQty: has(p, "cartonQty") ? str(p.cartonQty, 20) : old?.cartonQty != null ? String(old.cartonQty) : "",
+        cartonSize: has(p, "cartonSize") ? str(p.cartonSize, 100) : (old?.cartonSize ?? ""),
+        grossWeight: has(p, "grossWeight") ? str(p.grossWeight, 20) : old?.grossWeight != null ? String(Number(old.grossWeight)) : "",
+        netWeight: has(p, "netWeight") ? str(p.netWeight, 20) : old?.netWeight != null ? String(Number(old.netWeight)) : "",
         imageUrl: has(p, "imageUrl") ? str(p.imageUrl, 500) : (old?.imageUrl ?? ""),
-        status: str(p.status).toUpperCase() === "INACTIVE" ? "INACTIVE" : (old?.status ?? "ACTIVE"),
+        images: has(p, "images")
+          ? (Array.isArray(p.images) ? JSON.stringify(p.images) : str(p.images, 4000))
+          : JSON.stringify(old?.images ?? []),
+        videoUrl: has(p, "videoUrl") ? str(p.videoUrl, 500) : (old?.videoUrl ?? ""),
+        status: has(p, "status") ? (str(p.status).toUpperCase() === "INACTIVE" ? "INACTIVE" : "ACTIVE") : (old?.status ?? "ACTIVE"),
         remark: has(p, "remark") ? str(p.remark, 2000) : (old?.remark ?? ""),
       };
       return {
@@ -777,6 +794,7 @@ export async function prepareDataAction(
       };
     }
     case "delete_product": {
+      if (!can(user, "product.manage")) return "用户没有管理产品的权限";
       const prod = await db.product.findFirst({
         where: { id: str(p.productId) },
       });
@@ -1018,7 +1036,11 @@ export async function prepareDataAction(
       const currency = (CURRENCIES as readonly string[]).includes(str(p.currency).toUpperCase())
         ? str(p.currency).toUpperCase()
         : (old?.currency ?? "USD");
-      const expectedCloseAt = has(p, "expectedCloseAt") ? str(p.expectedCloseAt, 20) : old?.expectedCloseAt ? dateInput(user.timezone) : "";
+      const expectedCloseAt = has(p, "expectedCloseAt")
+        ? str(p.expectedCloseAt, 20)
+        : old?.expectedCloseAt
+          ? dateInput(user.timezone, 0, old.expectedCloseAt)
+          : "";
       return {
         kind,
         title: isNew ? `给 ${found.customer.name} 新建商机` : `修改商机 ${old!.name}`,
@@ -1080,34 +1102,53 @@ export async function prepareDataAction(
       if (!can(user, "order.edit")) return "用户没有管理发货的权限";
       const o = await db.order.findFirst({ where: { id: str(p.orderId) }, include: { customer: { select: { name: true } } } });
       if (!o || !(await inScope(user, o.ownerId))) return "orderId 无效（先用 list_orders）";
-      const mode = ["sea", "air", "express", "rail", "truck"].includes(str(p.mode)) ? str(p.mode) : "sea";
+      const shipId = str(p.id, 60);
+      const old = shipId ? await db.shipment.findFirst({ where: { id: shipId, orderId: o.id } }) : null;
+      if (shipId && !old) return "发货批次 id 无效或不属于该订单";
+      const fmtDate = (d: Date | null | undefined) => (d ? dateInput(user.timezone, 0, d) : "");
+      const mode = has(p, "mode") && ["sea", "air", "express", "rail", "truck"].includes(str(p.mode)) ? str(p.mode) : (old?.mode ?? "sea");
+      const blNo = has(p, "blNo") ? str(p.blNo, 100) : (old?.blNo ?? "");
+      const trackingNo = has(p, "trackingNo") ? str(p.trackingNo, 100) : (old?.trackingNo ?? "");
+      const etd = has(p, "etd") ? str(p.etd, 20) : fmtDate(old?.etd);
+      const eta = has(p, "eta") ? str(p.eta, 20) : fmtDate(old?.eta);
+      const cutoffAt = has(p, "cutoffAt") ? str(p.cutoffAt, 20) : fmtDate(old?.cutoffAt);
       return {
         kind,
-        title: `${str(p.id) ? "更新" : "新建"}订单 ${o.no} 的出运批次`,
+        title: `${old ? "更新" : "新建"}订单 ${o.no} 的出运批次`,
         fields: [
           { label: "客户", value: o.customer.name },
           { label: "运输方式", value: mode },
-          ...(str(p.blNo) ? [{ label: "提单号", value: str(p.blNo, 100) }] : []),
-          ...(str(p.trackingNo) ? [{ label: "运单号", value: str(p.trackingNo, 100) }] : []),
-          ...(str(p.etd) ? [{ label: "ETD", value: str(p.etd, 20) }] : []),
-          ...(str(p.eta) ? [{ label: "ETA", value: str(p.eta, 20) }] : []),
+          ...(blNo ? [{ label: "提单号", value: blNo }] : []),
+          ...(trackingNo ? [{ label: "运单号", value: trackingNo }] : []),
+          ...(etd ? [{ label: "ETD", value: etd }] : []),
+          ...(eta ? [{ label: "ETA", value: eta }] : []),
         ],
         edit: [{ key: "remark", label: "出运备注", multiline: true }],
         params: {
-          ...(str(p.id) ? { id: str(p.id, 60) } : {}),
+          ...(old ? { id: old.id } : {}),
           orderId: o.id,
           mode,
-          forwarder: str(p.forwarder, 100),
-          carrier: str(p.carrier, 100),
-          bookingNo: str(p.bookingNo, 100),
-          blNo: str(p.blNo, 100),
-          containerNo: str(p.containerNo, 300),
-          trackingNo: str(p.trackingNo, 100),
-          portLoading: str(p.portLoading, 100),
-          portDischarge: str(p.portDischarge, 100),
-          etd: str(p.etd, 20),
-          eta: str(p.eta, 20),
-          remark: str(p.remark, 2000),
+          forwarder: has(p, "forwarder") ? str(p.forwarder, 100) : (old?.forwarder ?? ""),
+          carrier: has(p, "carrier") ? str(p.carrier, 100) : (old?.carrier ?? ""),
+          bookingNo: has(p, "bookingNo") ? str(p.bookingNo, 100) : (old?.bookingNo ?? ""),
+          blNo,
+          containerNo: has(p, "containerNo") ? str(p.containerNo, 300) : (old?.containerNo ?? ""),
+          containerType: has(p, "containerType") ? str(p.containerType, 40) : (old?.containerType ?? ""),
+          sealNo: has(p, "sealNo") ? str(p.sealNo, 100) : (old?.sealNo ?? ""),
+          vessel: has(p, "vessel") ? str(p.vessel, 120) : (old?.vessel ?? ""),
+          trackingNo,
+          trackingUrl: has(p, "trackingUrl") ? str(p.trackingUrl, 500) : (old?.trackingUrl ?? ""),
+          portLoading: has(p, "portLoading") ? str(p.portLoading, 100) : (old?.portLoading ?? ""),
+          portDischarge: has(p, "portDischarge") ? str(p.portDischarge, 100) : (old?.portDischarge ?? ""),
+          packages: has(p, "packages") ? str(p.packages, 20) : old?.packages != null ? String(old.packages) : "",
+          grossWeight: has(p, "grossWeight") ? str(p.grossWeight, 20) : old?.grossWeight != null ? String(Number(old.grossWeight)) : "",
+          volume: has(p, "volume") ? str(p.volume, 20) : old?.volume != null ? String(Number(old.volume)) : "",
+          freight: has(p, "freight") ? str(p.freight, 20) : old?.freight != null ? String(Number(old.freight)) : "",
+          freightCcy: has(p, "freightCcy") ? str(p.freightCcy, 10) : (old?.freightCcy ?? ""),
+          cutoffAt,
+          etd,
+          eta,
+          remark: has(p, "remark") ? str(p.remark, 2000) : (old?.remark ?? ""),
         },
         confirm: "保存出运",
       };
@@ -1158,8 +1199,9 @@ export async function prepareDataAction(
       };
     }
     case "reply_social_thread": {
-      const thread = await db.socialThread.findFirst({ where: { id: str(p.threadId) } });
-      if (!thread) return "threadId 无效（先用 list_social_threads）";
+      if (!canUseInbox(user)) return "用户没有社媒收件箱权限";
+      const thread = await db.socialThread.findFirst({ where: { id: str(p.threadId), ...threadScope(user) } });
+      if (!thread) return "threadId 无效或无权访问（先用 list_social_threads）";
       const text = str(p.text, 4000);
       if (!text) return "text 不能为空";
       return {
@@ -1184,7 +1226,7 @@ export async function prepareDataAction(
         edit: [{ key: "note", label: "审批意见" }],
         params: { approvalId: req.id, approve: String(approve), note: str(p.note, 500) },
         confirm: approve ? "同意" : "驳回",
-        danger: !approve,
+        danger: approve && req.kind === "customer_delete",
       };
     }
     case "update_profile": {

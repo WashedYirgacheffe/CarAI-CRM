@@ -74,101 +74,118 @@ function inWorkHours(tz: string, at = new Date()) {
 /** 每个邮箱每轮最多发几封（worker 每分钟一轮），避免短时间集中发信 */
 const PER_ACCOUNT_PER_TICK = 3;
 
-/** worker 定时调用：发到期的序列邮件 */
+/** worker 定时调用：按有资格发信的序列分片调度，避免单个达上限/非工作时区序列队头阻塞全站 */
 export async function runSequences(log: (...a: unknown[]) => void = () => {}) {
   const now = new Date();
-  const due = await prisma.mailEnrollment.findMany({
-    where: { status: "ACTIVE", nextAt: { lte: now }, sequence: { status: "ACTIVE" }, account: { status: { not: "PAUSED" } } },
-    orderBy: { nextAt: "asc" },
-    take: 300,
-    include: {
-      sequence: {
-        include: {
-          steps: { orderBy: { sort: "asc" } },
-          tenant: { select: { timezone: true } },
-          account: { select: { displayName: true, user: { select: { name: true } } } },
-        },
+  // 先筛选出「当前可发信」的活跃序列（排除禁用账号、异常/暂停邮箱、非工作时间、已达每日上限）
+  const activeSeqs = await prisma.mailSequence.findMany({
+    where: {
+      status: "ACTIVE",
+      account: {
+        status: { notIn: ["PAUSED", "ERROR"] },
+        user: { status: "ACTIVE" },
       },
     },
+    include: {
+      steps: { orderBy: { sort: "asc" } },
+      tenant: { select: { timezone: true } },
+      account: { select: { displayName: true, user: { select: { name: true } } } },
+    },
   });
-  if (!due.length) return;
+  if (!activeSeqs.length) return;
 
-  const sentToday = new Map<string, number>();
+  const since = new Date(now.getTime() - DAY);
   const perAccount = new Map<string, number>();
-  for (const e of due) {
-    const seq = e.sequence;
-    if ((perAccount.get(e.accountId) ?? 0) >= PER_ACCOUNT_PER_TICK) continue;
+
+  for (const seq of activeSeqs) {
+    if ((perAccount.get(seq.accountId) ?? 0) >= PER_ACCOUNT_PER_TICK) continue;
     if (seq.workHours && !inWorkHours(seq.tenant.timezone, now)) continue;
-    if (!sentToday.has(seq.id)) {
-      sentToday.set(
-        seq.id,
-        await prisma.mailMessage.count({ where: { enrollment: { sequenceId: seq.id }, date: { gte: new Date(now.getTime() - DAY) } } }),
-      );
-    }
-    if (sentToday.get(seq.id)! >= seq.dailyLimit) continue;
 
-    const stepIndex = seq.unopenedFallback && !e.openedAt && seq.steps.length > 0 ? e.step % seq.steps.length : e.step;
-    const step = seq.steps[stepIndex];
-    if (!step) {
-      await prisma.mailEnrollment.update({ where: { id: e.id }, data: { status: "COMPLETED", nextAt: null } });
-      continue;
-    }
-    // 加入后才退订 / 退信的，在这里拦下
-    const blocked = await prisma.mailSuppression.findFirst({ where: { tenantId: e.tenantId, email: e.email }, select: { reason: true } });
-    if (blocked) {
-      await prisma.mailEnrollment.update({
-        where: { id: e.id },
-        data: { status: blocked.reason === "bounce" ? "BOUNCED" : "UNSUBSCRIBED", nextAt: null },
+    const sentToday = await prisma.mailMessage.count({
+      where: { enrollment: { sequenceId: seq.id }, date: { gte: since } },
+    });
+    const remainingDaily = seq.dailyLimit - sentToday;
+    if (remainingDaily <= 0) continue;
+
+    const remainingTick = PER_ACCOUNT_PER_TICK - (perAccount.get(seq.accountId) ?? 0);
+    const take = Math.min(remainingDaily, remainingTick);
+    const due = await prisma.mailEnrollment.findMany({
+      where: { sequenceId: seq.id, status: "ACTIVE", nextAt: { lte: now } },
+      orderBy: { nextAt: "asc" },
+      take: take * 2, // 多拉一倍以容忍部分刚被拉黑/已发完的跳过项
+    });
+    if (!due.length) continue;
+
+    let sentInSeq = 0;
+    for (const e of due) {
+      if (sentInSeq >= take || (perAccount.get(e.accountId) ?? 0) >= PER_ACCOUNT_PER_TICK) break;
+
+      const stepIndex = seq.unopenedFallback && !e.openedAt && seq.steps.length > 0 ? e.step % seq.steps.length : e.step;
+      const step = seq.steps[stepIndex];
+      if (!step) {
+        await prisma.mailEnrollment.update({ where: { id: e.id }, data: { status: "COMPLETED", nextAt: null } });
+        continue;
+      }
+      // 加入后才退订 / 退信的，在这里拦下
+      const blocked = await prisma.mailSuppression.findFirst({ where: { tenantId: e.tenantId, email: e.email }, select: { reason: true } });
+      if (blocked) {
+        await prisma.mailEnrollment.update({
+          where: { id: e.id },
+          data: { status: blocked.reason === "bounce" ? "BOUNCED" : "UNSUBSCRIBED", nextAt: null },
+        });
+        continue;
+      }
+      // 发信前再确认一次序列未被暂停
+      const stillActive = await prisma.mailSequence.findFirst({ where: { id: seq.id, status: "ACTIVE" }, select: { id: true } });
+      if (!stillActive) break;
+
+      const vars = {
+        name: e.name,
+        first_name: firstName(e.name),
+        company: e.company,
+        country: e.country,
+        sender: seq.account.displayName || seq.account.user.name,
+      };
+      perAccount.set(e.accountId, (perAccount.get(e.accountId) ?? 0) + 1);
+      sentInSeq++;
+      const r = await sendMail({
+        accountId: e.accountId,
+        to: [{ name: e.name, address: e.email }],
+        cc: [],
+        bcc: [],
+        subject: renderTemplate(step.subject, vars),
+        text: renderTemplate(step.body, vars),
+        files: [],
+        enrollmentId: e.id,
       });
-      continue;
+      if (!r.ok) {
+        await prisma.mailEnrollment.update({ where: { id: e.id }, data: { status: "FAILED", error: r.error, nextAt: null } });
+        log("[sequence]", seq.name, e.email, r.error);
+        continue;
+      }
+      const plan = computeNextSchedule({
+        currentStep: stepIndex,
+        prevSentCount: e.sentCount,
+        openedAt: e.openedAt,
+        steps: seq.steps,
+        unopenedFallback: seq.unopenedFallback,
+        unopenedDelayDays: seq.unopenedDelayDays,
+        unopenedMaxSends: seq.unopenedMaxSends,
+        now,
+      });
+      // 状态可能在发送过程中被回复 / 退订改掉，只在仍是进行中时推进
+      await prisma.mailEnrollment.updateMany({
+        where: { id: e.id, status: "ACTIVE" },
+        data: {
+          step: plan.step,
+          sentCount: plan.sentCount,
+          lastSentAt: now,
+          nextAt: plan.nextAt,
+          status: plan.status,
+          error: null,
+        },
+      });
     }
-
-    const vars = {
-      name: e.name,
-      first_name: firstName(e.name),
-      company: e.company,
-      country: e.country,
-      sender: seq.account.displayName || seq.account.user.name,
-    };
-    perAccount.set(e.accountId, (perAccount.get(e.accountId) ?? 0) + 1);
-    sentToday.set(seq.id, sentToday.get(seq.id)! + 1);
-    const r = await sendMail({
-      accountId: e.accountId,
-      to: [{ name: e.name, address: e.email }],
-      cc: [],
-      bcc: [],
-      subject: renderTemplate(step.subject, vars),
-      text: renderTemplate(step.body, vars),
-      files: [],
-      enrollmentId: e.id,
-    });
-    if (!r.ok) {
-      await prisma.mailEnrollment.update({ where: { id: e.id }, data: { status: "FAILED", error: r.error, nextAt: null } });
-      log("[sequence]", seq.name, e.email, r.error);
-      continue;
-    }
-    const plan = computeNextSchedule({
-      currentStep: stepIndex,
-      prevSentCount: e.sentCount,
-      openedAt: e.openedAt,
-      steps: seq.steps,
-      unopenedFallback: seq.unopenedFallback,
-      unopenedDelayDays: seq.unopenedDelayDays,
-      unopenedMaxSends: seq.unopenedMaxSends,
-      now,
-    });
-    // 状态可能在发送过程中被回复 / 退订改掉，只在仍是进行中时推进
-    await prisma.mailEnrollment.updateMany({
-      where: { id: e.id, status: "ACTIVE" },
-      data: {
-        step: plan.step,
-        sentCount: plan.sentCount,
-        lastSentAt: now,
-        nextAt: plan.nextAt,
-        status: plan.status,
-        error: null,
-      },
-    });
   }
 }
 

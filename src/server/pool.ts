@@ -24,27 +24,41 @@ export async function touchCustomer(tenantId: string, customerId: string, at: Da
   await refreshPoolDue(tenantId, [customerId]);
 }
 
-/** 按已归档的邮件、WhatsApp 和跟进记录重算客户的往来时间（关联会话、合并客户之后用） */
+/** 按已归档的邮件、WhatsApp、微信、社媒私信和跟进记录重算客户的往来时间（关联会话、合并客户之后用） */
 export async function syncCustomerTimes(tenantId: string, customerId: string) {
-  const [follow, sent, recv, wa] = await Promise.all([
-    prisma.activity.aggregate({ where: { tenantId, customerId, type: "FOLLOW_UP", event: null }, _max: { createdAt: true } }),
+  const [follow, sent, recv, wa, wx, social] = await Promise.all([
+    prisma.activity.aggregate({
+      where: {
+        tenantId,
+        customerId,
+        type: "FOLLOW_UP",
+        OR: [{ event: null }, { event: { in: ["wa_note", "wa_summary"] } }],
+      },
+      _max: { createdAt: true },
+    }),
     prisma.mailMessage.aggregate({ where: { tenantId, customerId, folder: "SENT" }, _max: { date: true } }),
     prisma.mailMessage.aggregate({ where: { tenantId, customerId, folder: "INBOX" }, _max: { date: true } }),
     prisma.waMessage.aggregate({ where: { tenantId, chat: { customerId } }, _max: { timestamp: true } }),
+    prisma.wxMessage.aggregate({ where: { tenantId, chat: { customerId } }, _max: { timestamp: true } }),
+    prisma.socialMessage.aggregate({ where: { tenantId, thread: { customerId } }, _max: { timestamp: true } }),
   ]);
   const pairs: [Field, Date | null][] = [
     ["lastFollowAt", follow._max.createdAt],
     ["lastMailSentAt", sent._max.date],
     ["lastMailRecvAt", recv._max.date],
     ["lastWaAt", wa._max.timestamp],
+    ["lastContactAt", wx._max.timestamp],
+    ["lastContactAt", social._max.timestamp],
   ];
   for (const [f, at] of pairs) {
     if (!at) continue;
     await prisma.customer.updateMany({ where: { tenantId, id: customerId, OR: [{ [f]: null }, { [f]: { lt: at } }] }, data: { [f]: at } });
-    await prisma.customer.updateMany({
-      where: { tenantId, id: customerId, OR: [{ lastContactAt: null }, { lastContactAt: { lt: at } }] },
-      data: { lastContactAt: at },
-    });
+    if (f !== "lastContactAt") {
+      await prisma.customer.updateMany({
+        where: { tenantId, id: customerId, OR: [{ lastContactAt: null }, { lastContactAt: { lt: at } }] },
+        data: { lastContactAt: at },
+      });
+    }
   }
   await refreshPoolDue(tenantId, [customerId]);
 }
@@ -143,25 +157,42 @@ export async function recyclePool(tenantId: string) {
     select: { id: true, owner: { select: { name: true } } },
     take: 1000,
   });
+  let recycledCount = 0;
   if (due.length) {
     const reason = `超过公海规则期限未${tenant.poolBasis === "follow" ? "跟进" : "联系"}，自动回收`;
-    await prisma.$transaction([
-      moveToPoolQuery(
-        tenantId,
-        due.map((c) => c.id),
-        reason,
-        now,
-      ),
-      prisma.activity.createMany({
-        data: due.map((c) => ({
+    const dueIds = due.map((c) => c.id);
+    const ownerNameById = new Map(due.map((c) => [c.id, c.owner?.name ?? "—"]));
+    // 原子抢占：仅对本次实际被回收的客户写动态、清空进行中商机负责人并关闭未完成公海预警任务，防止并发重复写
+    const actuallyRecycled = await prisma.$transaction(async (tx) => {
+      const updated = await tx.$queryRaw<{ id: string }[]>`
+        UPDATE "Customer"
+        SET "prevOwnerId" = "ownerId", "ownerId" = NULL, "assignedAt" = NULL,
+            "poolEnteredAt" = ${now}, "poolReason" = ${reason}, "poolCount" = "poolCount" + 1,
+            "poolDueAt" = NULL, "poolWarnedAt" = NULL, "updatedAt" = ${now}
+        WHERE "tenantId" = ${tenantId} AND "id" = ANY(${dueIds}) AND "ownerId" IS NOT NULL AND "poolDueAt" <= ${now}
+        RETURNING "id"`;
+      const ids = updated.map((u) => u.id);
+      if (!ids.length) return [];
+      await tx.opportunity.updateMany({
+        where: { tenantId, customerId: { in: ids }, stage: { kind: "OPEN" } },
+        data: { ownerId: null },
+      });
+      await tx.task.updateMany({
+        where: { tenantId, customerId: { in: ids }, done: false, title: { endsWith: POOL_TASK_SUFFIX } },
+        data: { done: true, doneAt: now },
+      });
+      await tx.activity.createMany({
+        data: ids.map((id) => ({
           tenantId,
-          customerId: c.id,
+          customerId: id,
           type: "SYSTEM" as const,
           event: "recycled",
-          content: `${reason}（原负责人：${c.owner?.name ?? "—"}）`,
+          content: `${reason}（原负责人：${ownerNameById.get(id) ?? "—"}）`,
         })),
-      }),
-    ]);
+      });
+      return ids;
+    });
+    recycledCount = actuallyRecycled.length;
   }
 
   if (tenant.poolWarnDays > 0) {
@@ -177,19 +208,32 @@ export async function recyclePool(tenantId: string) {
     });
     if (soon.length) {
       const fmt = new Intl.DateTimeFormat("zh-CN", { timeZone: tenant.timezone, month: "numeric", day: "numeric" });
-      await prisma.$transaction([
-        prisma.task.createMany({
-          data: soon.map((c) => ({
-            tenantId,
-            title: `客户「${c.name}」将于 ${fmt.format(c.poolDueAt!)} ${POOL_TASK_SUFFIX}`,
-            dueAt: c.poolDueAt!,
-            customerId: c.id,
-            ownerId: c.ownerId!,
-          })),
-        }),
-        prisma.customer.updateMany({ where: { tenantId, id: { in: soon.map((c) => c.id) } }, data: { poolWarnedAt: now } }),
-      ]);
-      for (const c of soon) {
+      const soonById = new Map(soon.map((c) => [c.id, c]));
+      // 原子标记 poolWarnedAt，仅对抢占成功的客户建预警任务和通知，防止并发重复建任务
+      const claimedIds = await prisma.$transaction(async (tx) => {
+        const marked = await tx.$queryRaw<{ id: string }[]>`
+          UPDATE "Customer"
+          SET "poolWarnedAt" = ${now}
+          WHERE "tenantId" = ${tenantId} AND "id" = ANY(${soon.map((c) => c.id)}) AND "poolWarnedAt" IS NULL
+          RETURNING "id"`;
+        const ids = marked.map((m) => m.id);
+        if (!ids.length) return [];
+        await tx.task.createMany({
+          data: ids.map((id) => {
+            const c = soonById.get(id)!;
+            return {
+              tenantId,
+              title: `客户「${c.name}」将于 ${fmt.format(c.poolDueAt!)} ${POOL_TASK_SUFFIX}`,
+              dueAt: c.poolDueAt!,
+              customerId: c.id,
+              ownerId: c.ownerId!,
+            };
+          }),
+        });
+        return ids;
+      });
+      for (const id of claimedIds) {
+        const c = soonById.get(id)!;
         const title = `客户「${c.name}」将于 ${fmt.format(c.poolDueAt!)} ${POOL_TASK_SUFFIX}`;
         await createNotification({
           tenantId,
@@ -203,5 +247,5 @@ export async function recyclePool(tenantId: string) {
       }
     }
   }
-  return due.length;
+  return recycledCount;
 }

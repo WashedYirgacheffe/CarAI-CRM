@@ -4,6 +4,7 @@ export const CARCRM_VERSION = "1.0.0";
 
 const DATA_SCOPE_LABEL: Record<string, string> = {
   ALL: "全公司数据",
+  DEPARTMENT: "本部门及下级数据",
   DEPT_SUB: "本部门及下级数据",
   DEPT: "本部门数据",
   SELF: "仅本人数据",
@@ -61,13 +62,20 @@ export function buildCarcrmAgentPrompt(input: CarcrmAgentPromptInput): string {
 
 export function resolveCliBaseUrl(req: { headers: { get(name: string): string | null }; url?: string }): string {
   const fromEnv = typeof process !== "undefined" ? process.env.APP_URL?.trim().replace(/\/+$/, "") : "";
-  if (fromEnv && /^https?:\/\//i.test(fromEnv)) return fromEnv;
-  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
-  const host = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || req.headers.get("host")?.trim();
-  if (host) return `${proto}://${host}`.replace(/\/+$/, "");
+  if (fromEnv && /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(fromEnv)) return fromEnv;
+  const rawProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() || "https";
+  const proto = rawProto === "http" ? "http" : "https";
+  const rawHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || req.headers.get("host")?.trim() || "";
+  // 严格白名单校验域名与端口，防止 Host 头注入命令到 install.sh / install.ps1
+  if (rawHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+    return `${proto}://${rawHost}`.replace(/\/+$/, "");
+  }
   if (req.url) {
     try {
-      return new URL(req.url).origin;
+      const u = new URL(req.url);
+      if ((u.protocol === "http:" || u.protocol === "https:") && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(u.host)) {
+        return u.origin;
+      }
     } catch {}
   }
   return "https://crm.caraicrm.com";
@@ -188,7 +196,7 @@ carcrm payments list --order-id <oid> --json
 carcrm payments add --order-id <oid> --amount 15000 --received-at 2026-12-23 --method "T/T" --json
 carcrm shipments list --order-id <oid> --json
 carcrm shipments save --order-id <oid> --mode sea --bl-no "MSCU123456" --etd 2026-12-28 --eta 2027-01-20 --json
-carcrm shipments status <shipmentId> --status IN_TRANSIT --note "已开船" --json
+carcrm shipments status <shipmentId> --status DEPARTED --note "已开船" --json
 carcrm products list --query "灯" --json
 carcrm products create --sku "LED-001" --name "车灯总成" --price 45 --currency USD --unit pcs --moq 50 --json
 carcrm products update <productId> --price 42 --json
@@ -209,11 +217,11 @@ carcrm inbox list --unread --json
 carcrm inbox reply <threadId> --text "Thanks for reaching out!" --translate --json      # 需二次确认
 carcrm marketing list --json
 carcrm tasks list --when today --json
-carcrm tasks create --title "跟进 Acme 样品反馈" --when tomorrow_morning --customer-id <cid> --json
+carcrm tasks create --title "跟进 Acme 样品反馈" --when tomorrow --customer-id <cid> --json
 carcrm tasks done <taskId> --json
 carcrm tasks snooze <taskId> --preset next_monday --json
 carcrm files list --customer-id <cid> --json
-carcrm files upload ./PI.pdf --customer-id <cid> --category pi --json
+carcrm files upload ./PI.pdf --customer-id <cid> --category PI --json
 carcrm files read --file-id <fid> --json
 carcrm docs list --json
 carcrm approvals list --status PENDING --json

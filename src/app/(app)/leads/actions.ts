@@ -6,10 +6,11 @@ import { prisma, tenantDb } from "@/server/db";
 import { can, requireUser, type CurrentUser } from "@/server/auth";
 import { allMembers, inScope } from "@/server/scope";
 import { findDuplicates, getCustomerForUser } from "@/server/customers";
+import { refreshPoolDue } from "@/server/pool";
 import { audit } from "@/server/audit";
 import { maybeCreateLeadFromAnalyzedMail } from "@/server/mail/archive";
 import { fieldErrorsOf, type ActionState } from "@/lib/action";
-import { CURRENCIES, LEAD_INVALID_REASONS, LEAD_OPEN_STATUSES, LEAD_STATUSES, extractDomain, normalizeCompanyName } from "@/lib/crm";
+import { CURRENCIES, LEAD_INVALID_REASONS, LEAD_OPEN_STATUSES, LEAD_STATUSES, dayRange, extractDomain, normalizeCompanyName } from "@/lib/crm";
 import { normalizeLeadIntakeRules, type LeadIntakeRules } from "@/lib/lead-rules";
 
 const opt = z.string().trim().max(500).optional().transform((v) => v || null);
@@ -91,10 +92,10 @@ export async function claimLeadAction(id: string): Promise<ActionState> {
   const user = await requireUser();
   if (!can(user, "lead.edit")) return denied();
   const { count } = await prisma.lead.updateMany({
-    where: { tenantId: user.tenantId, id, ownerId: null },
+    where: { tenantId: user.tenantId, id, ownerId: null, status: { in: [...LEAD_OPEN_STATUSES] } },
     data: { ownerId: user.id, assignedAt: new Date() },
   });
-  if (!count) return denied("线索已被他人领取");
+  if (!count) return denied("线索已被他人领取或状态不可领取");
   revalidate();
   return { ok: true, message: "已领取线索" };
 }
@@ -104,8 +105,11 @@ export async function assignLeadsAction(ids: string[], toUserId: string): Promis
   if (!can(user, "lead.assign")) return denied();
   const target = (await allMembers(user.tenantId)).find((m) => m.id === toUserId);
   if (!target) return denied("成员不存在或已停用");
+  const allowed = await workableLeads(user, ids);
+  const eligibleIds = allowed.filter((l) => l.status !== "CONVERTED").map((l) => l.id);
+  if (!eligibleIds.length) return denied("没有可分配的线索（仅可分配本数据范围或待分配线索）");
   const { count } = await prisma.lead.updateMany({
-    where: { tenantId: user.tenantId, id: { in: ids }, status: { not: "CONVERTED" } },
+    where: { tenantId: user.tenantId, id: { in: eligibleIds }, status: { not: "CONVERTED" } },
     data: { ownerId: toUserId, assignedAt: new Date() },
   });
   revalidate();
@@ -170,119 +174,201 @@ export async function convertLeadAction(_p: ActionState, fd: FormData): Promise<
   const lead = await workableLead(user, id);
   if (!lead) return denied();
   if (lead.status === "CONVERTED") return denied("这条线索已经转过客户了");
+  if (lead.status === "INVALID") return denied("无效线索不能直接转为客户，请先恢复状态");
 
   const now = new Date();
+  const tenant = await prisma.tenant.findUniqueOrThrow({
+    where: { id: user.tenantId },
+    select: { poolDailyClaimLimit: true, privateCustomerLimit: true },
+  });
   // 查重：已有客户时并入老客户（自己的或公海里的），否则新建
   const hits = await findDuplicates(user, { name: customerName, email: lead.email });
-  let customerId: string;
-  let merged = false;
   const hit = hits[0];
+  let merged = false;
+  let customerId = "";
+
   if (hit) {
     if (hit.inPool) {
       if (!can(user, "pool.claim")) return denied(`客户「${hit.name}」在公海中，你没有领取权限`);
-      const { count } = await prisma.customer.updateMany({
-        where: { tenantId: user.tenantId, id: hit.id, ownerId: null },
-        data: { ownerId: user.id, assignedAt: now, poolEnteredAt: null, poolReason: null },
-      });
-      if (!count) return denied("客户刚被他人领取，请刷新后重试");
     } else {
       const found = await getCustomerForUser(user, hit.id);
       if (!found?.access.edit) return denied(`客户「${hit.name}」已存在（${hit.reason}），负责人：${hit.ownerName ?? "—"}`);
     }
-    customerId = hit.id;
     merged = true;
-  } else {
-    if (!can(user, "customer.create")) return denied("你没有新建客户的权限");
-    // 线索转来的客户默认「询盘客户」状态（被改名或删掉时取第一个状态）
-    const sdb = tenantDb(user.tenantId);
-    const status =
-      (await sdb.customerStatus.findFirst({ where: { name: "询盘客户" } })) ??
-      (await sdb.customerStatus.findFirst({ orderBy: { sort: "asc" } }));
-    const c = await prisma.customer.create({
-      data: {
-        tenantId: user.tenantId,
-        name: customerName,
-        nameKey: normalizeCompanyName(customerName),
-        domain: extractDomain(lead.email),
-        country: lead.country,
-        source: lead.source,
-        mainProducts: lead.products,
-        statusId: status?.id ?? null,
-        ownerId: user.id,
-        assignedAt: now,
-        createdById: user.id,
-      },
-    });
-    customerId = c.id;
+  } else if (!can(user, "customer.create")) {
+    return denied("你没有新建客户的权限");
   }
 
-  // 联系人：同邮箱已存在就不重复建
-  const contactName = lead.contactName ?? lead.email?.split("@")[0] ?? null;
-  const hasContact = lead.email
-    ? await tenantDb(user.tenantId).contact.findFirst({ where: { email: { equals: lead.email, mode: "insensitive" } } })
+  const sdb = tenantDb(user.tenantId);
+  const defaultStatus = !hit
+    ? ((await sdb.customerStatus.findFirst({ where: { name: "询盘客户" } })) ??
+      (await sdb.customerStatus.findFirst({ orderBy: { sort: "asc" } })))
     : null;
   const firstStage = withOpportunity
-    ? await tenantDb(user.tenantId).stage.findFirst({ where: { kind: "OPEN" }, orderBy: { sort: "asc" } })
+    ? await sdb.stage.findFirst({ where: { kind: "OPEN" }, orderBy: { sort: "asc" } })
     : null;
+  const contactName = lead.contactName ?? lead.email?.split("@")[0] ?? null;
 
-  await prisma.$transaction(async (tx) => {
-    if (contactName && !hasContact) {
-      const primary = await tx.contact.count({ where: { tenantId: user.tenantId, customerId, isPrimary: true } });
-      await tx.contact.create({
-        data: {
-          tenantId: user.tenantId,
-          customerId,
-          name: contactName,
-          email: lead.email,
-          phone: lead.phone,
-          whatsapp: lead.whatsapp,
-          isPrimary: primary === 0,
-        },
+  try {
+    customerId = await prisma.$transaction(async (tx) => {
+      // 串行化该用户的私海/领取限额检查，同时原子抢占线索状态防并发重转
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`pool:${user.tenantId}:${user.id}`}))`;
+      const lockedLead = await tx.lead.updateMany({
+        where: { tenantId: user.tenantId, id, status: { notIn: ["CONVERTED", "INVALID"] } },
+        data: { status: "CONVERTED", ownerId: lead.ownerId ?? user.id, invalidReason: null, invalidNote: null, invalidAt: null },
       });
-    }
-    await tx.lead.updateMany({
-      where: { tenantId: user.tenantId, id },
-      data: { status: "CONVERTED", customerId, ownerId: lead.ownerId ?? user.id },
-    });
-    await tx.activity.create({
-      data: {
-        tenantId: user.tenantId,
-        customerId,
-        type: "SYSTEM",
-        event: "lead_converted",
-        content: `由线索转入${lead.source ? `（来源：${lead.source}）` : ""}${lead.inquiry ? `：${lead.inquiry.slice(0, 500)}` : ""}`,
-        userId: user.id,
-      },
-    });
-    await tx.customer.updateMany({ where: { tenantId: user.tenantId, id: customerId }, data: { lastContactAt: now, lastFollowAt: now } });
-    if (firstStage && can(user, "opportunity.create")) {
-      const opp = await tx.opportunity.create({
-        data: {
-          tenantId: user.tenantId,
-          customerId,
-          name: oppName || `${customerName} 询盘`,
-          amount,
-          currency,
-          stageId: firstStage.id,
-          ownerId: user.id,
-          stageChangedAt: now,
-          createdById: user.id,
-        },
+      if (!lockedLead.count) throw new Error("这条线索已转化或状态已变更，请刷新重试");
+
+      let cid: string;
+      if (hit) {
+        if (hit.inPool) {
+          if (tenant.poolDailyClaimLimit) {
+            const used = await tx.activity.count({
+              where: { tenantId: user.tenantId, userId: user.id, event: "claimed", createdAt: { gte: dayRange(user.timezone).start } },
+            });
+            if (used >= tenant.poolDailyClaimLimit) {
+              throw new Error(`今天的公海领取次数已用完（每天最多 ${tenant.poolDailyClaimLimit} 个）`);
+            }
+          }
+          if (tenant.privateCustomerLimit) {
+            const held = await tx.customer.count({ where: { tenantId: user.tenantId, ownerId: user.id } });
+            if (held >= tenant.privateCustomerLimit) {
+              throw new Error(`私海客户已达上限（${tenant.privateCustomerLimit} 个）`);
+            }
+          }
+          const { count } = await tx.customer.updateMany({
+            where: { tenantId: user.tenantId, id: hit.id, ownerId: null },
+            data: { ownerId: user.id, assignedAt: now, poolEnteredAt: null, poolReason: null },
+          });
+          if (!count) throw new Error("客户刚被他人领取，请刷新后重试");
+          await tx.opportunity.updateMany({
+            where: { tenantId: user.tenantId, customerId: hit.id, stage: { kind: "OPEN" } },
+            data: { ownerId: user.id },
+          });
+          await tx.activity.create({
+            data: {
+              tenantId: user.tenantId,
+              customerId: hit.id,
+              type: "SYSTEM",
+              event: "claimed",
+              content: "线索转化时从公海领取了客户",
+              userId: user.id,
+            },
+          });
+        }
+        cid = hit.id;
+      } else {
+        if (tenant.privateCustomerLimit) {
+          const held = await tx.customer.count({ where: { tenantId: user.tenantId, ownerId: user.id } });
+          if (held >= tenant.privateCustomerLimit) {
+            throw new Error(`私海客户已达上限（${tenant.privateCustomerLimit} 个），无法新建客户`);
+          }
+        }
+        const c = await tx.customer.create({
+          data: {
+            tenantId: user.tenantId,
+            name: customerName,
+            nameKey: normalizeCompanyName(customerName),
+            domain: extractDomain(lead.email),
+            country: lead.country,
+            source: lead.source,
+            mainProducts: lead.products,
+            statusId: defaultStatus?.id ?? null,
+            ownerId: user.id,
+            assignedAt: now,
+            createdById: user.id,
+          },
+        });
+        cid = c.id;
+      }
+
+      // 联系人仅在当前客户内去重
+      let contactId: string | null = null;
+      if (lead.email) {
+        const existingContact = await tx.contact.findFirst({
+          where: { tenantId: user.tenantId, customerId: cid, email: { equals: lead.email, mode: "insensitive" } },
+          select: { id: true },
+        });
+        contactId = existingContact?.id ?? null;
+      }
+      if (contactName && !contactId) {
+        const primary = await tx.contact.count({ where: { tenantId: user.tenantId, customerId: cid, isPrimary: true } });
+        const createdContact = await tx.contact.create({
+          data: {
+            tenantId: user.tenantId,
+            customerId: cid,
+            name: contactName,
+            email: lead.email,
+            phone: lead.phone,
+            whatsapp: lead.whatsapp,
+            isPrimary: primary === 0,
+          },
+          select: { id: true },
+        });
+        contactId = createdContact.id;
+      }
+
+      await tx.lead.updateMany({ where: { tenantId: user.tenantId, id }, data: { customerId: cid } });
+      // 迁移该线索关联的邮件、社媒私信与营销序列记录，避免转客户后历史询盘失联
+      await tx.mailMessage.updateMany({
+        where: { tenantId: user.tenantId, leadId: id, customerId: null },
+        data: { customerId: cid, ...(contactId ? { contactId } : {}) },
       });
+      await tx.socialThread.updateMany({
+        where: { tenantId: user.tenantId, leadId: id, customerId: null },
+        data: { customerId: cid },
+      });
+      await tx.mailEnrollment.updateMany({
+        where: { tenantId: user.tenantId, leadId: id, customerId: null },
+        data: { customerId: cid, ...(contactId ? { contactId } : {}) },
+      });
+
       await tx.activity.create({
         data: {
           tenantId: user.tenantId,
-          customerId,
-          opportunityId: opp.id,
+          customerId: cid,
           type: "SYSTEM",
-          event: "opportunity",
-          content: `新建商机「${opp.name}」（${firstStage.name}）`,
+          event: "lead_converted",
+          content: `由线索转入${lead.source ? `（来源：${lead.source}）` : ""}${lead.inquiry ? `：${lead.inquiry.slice(0, 500)}` : ""}`,
           userId: user.id,
         },
       });
-    }
-  });
+      await tx.customer.updateMany({ where: { tenantId: user.tenantId, id: cid }, data: { lastContactAt: now, lastFollowAt: now } });
+      if (firstStage && can(user, "opportunity.create")) {
+        const opp = await tx.opportunity.create({
+          data: {
+            tenantId: user.tenantId,
+            customerId: cid,
+            name: oppName || `${customerName} 询盘`,
+            amount,
+            currency,
+            stageId: firstStage.id,
+            ownerId: user.id,
+            stageChangedAt: now,
+            createdById: user.id,
+          },
+        });
+        await tx.activity.create({
+          data: {
+            tenantId: user.tenantId,
+            customerId: cid,
+            opportunityId: opp.id,
+            type: "SYSTEM",
+            event: "opportunity",
+            content: `新建商机「${opp.name}」（${firstStage.name}）`,
+            userId: user.id,
+          },
+        });
+      }
+      return cid;
+    });
+  } catch (e) {
+    const code = typeof e === "object" && e !== null && "code" in e ? (e as { code: string }).code : "";
+    if (code === "P2002") return denied("同名客户刚刚已被建档，请刷新后重试");
+    return denied(e instanceof Error ? e.message : "转客户失败");
+  }
 
+  await refreshPoolDue(user.tenantId, [customerId]);
   revalidate();
   revalidatePath("/customers", "layout");
   revalidatePath("/opportunities");

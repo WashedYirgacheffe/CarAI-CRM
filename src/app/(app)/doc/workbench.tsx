@@ -693,8 +693,8 @@ export function Workbench({
             onPatch={onPatch}
             onRestore={onRestore}
             onType={(next) => {
-              // AI 在已有已保存单据时切换类型：若用户明确要求换单据，直接切当前或允许后续复制；这里保持平稳更新
-              setType(next);
+              // AI 在已有已保存单据时切换类型：自动在同套内生成兄弟单据，绝不覆盖销毁原单据
+              void switchOrForkType(next);
             }}
             onTurnEnd={() => setTurnTick((n) => n + 1)}
           />

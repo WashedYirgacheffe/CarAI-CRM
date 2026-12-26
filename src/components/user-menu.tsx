@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { logoutAction } from "@/app/(auth)/actions";
+import { disableBrowserPush } from "@/lib/browser-push";
 
 export function UserMenu({
   name,
@@ -52,7 +53,12 @@ export function UserMenu({
           </Link>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <form action={logoutAction}>
+        <form
+          action={async () => {
+            await disableBrowserPush({ persistOptOut: false }).catch(() => {});
+            await logoutAction();
+          }}
+        >
           <DropdownMenuItem asChild>
             <button type="submit" className="w-full">
               <LogOut />

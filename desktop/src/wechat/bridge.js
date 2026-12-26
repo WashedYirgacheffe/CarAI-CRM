@@ -172,6 +172,22 @@ export class WechatBridge {
     this.stopBurst();
   }
 
+  /** 切换不同 CRM 账号登录时清理本地微信密钥与解密缓存，防跨账号泄露 */
+  resetLocalState() {
+    this.stop();
+    this.lastSyncAt = null;
+    this.lastError = null;
+    this.syncSource = "none";
+    this.lastLocatedKey = null;
+    this.lastLocatedAt = 0;
+    try {
+      if (fs.existsSync(configFile())) fs.unlinkSync(configFile());
+    } catch { /* ignore */ }
+    try {
+      fs.rmSync(cacheDir(), { recursive: true, force: true });
+    } catch { /* ignore */ }
+  }
+
   restartTimer() {
     this.stopTimer();
     const cfg = loadConfig();
@@ -434,6 +450,10 @@ export class WechatBridge {
 
     const mediaCacheDir = path.join(cacheDir(), "media");
     const cacheKey = String(mediaMeta.md5 || mediaMeta.thumbMd5).toLowerCase();
+    // 防止恶意外来 mediaMeta.md5 路径穿越本地缓存目录
+    if (!/^[0-9a-f]{32}$/.test(cacheKey)) {
+      return { ok: false, reason: "invalid_md5" };
+    }
     for (const ext of ["jpg", "png", "gif", "webp"]) {
       const cached = path.join(mediaCacheDir, `${cacheKey}.${ext}`);
       if (fs.existsSync(cached)) {
@@ -663,7 +683,9 @@ export class WechatBridge {
       const chunkSize = 25;
       const chunks = threads.length > 0 ? Array.from({ length: Math.ceil(threads.length / chunkSize) }, (_, i) => threads.slice(i * chunkSize, (i + 1) * chunkSize)) : [[]];
 
-      for (const chunk of chunks) {
+      for (let ci = 0; ci < chunks.length; ci++) {
+        const chunk = chunks[ci];
+        const isLast = ci === chunks.length - 1;
         const ingestRes = await fetch(`${this.crmUrl}/api/wechat/ingest`, {
           method: "POST",
           headers: {
@@ -675,7 +697,7 @@ export class WechatBridge {
               wxid: det.wxid || undefined,
               avatarUrl: accountAvatarUrl,
               platform: det.platform,
-              status: activeSource !== "none" ? "SYNCING" : "READY",
+              status: activeSource !== "none" && !isLast ? "SYNCING" : "READY",
               lastError: null,
             },
             threads: chunk,

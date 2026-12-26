@@ -52,7 +52,10 @@ export async function visibleWhere(user: CurrentUser): Promise<Prisma.AiMemoryWh
 export async function canEditMemory(user: CurrentUser, m: { scope: string; userId: string | null; customerId: string | null }) {
   if (m.scope === "personal") return m.userId === user.id;
   if (m.scope === "team") return isMemoryAdmin(user);
-  if (m.scope === "customer" && m.customerId) return !!(await getCustomerForUser(user, m.customerId));
+  if (m.scope === "customer" && m.customerId) {
+    const found = await getCustomerForUser(user, m.customerId);
+    return !!found?.access.edit;
+  }
   return false;
 }
 
@@ -90,7 +93,7 @@ export async function remember(ctx: MemoryCtx, a: RememberInput): Promise<SaveRe
   let customerId: string | null = null;
   if (scope === "customer") {
     const c = a.customerId ? await getCustomerForUser(user, a.customerId) : null;
-    if (!c) return { error: "要记到客户名下，需要一个你有权限的 customerId（先 search_entities）" };
+    if (!c?.access.edit) return { error: "要记到客户名下，需要一个你有编辑权限的 customerId（先 search_entities）" };
     customerId = c.customer.id;
   }
   return store(
@@ -114,6 +117,9 @@ export async function updateMemory(ctx: MemoryCtx, id: string, a: { title?: stri
   const db = tenantDb(ctx.user.tenantId);
   const old = await db.aiMemory.findFirst({ where: { id: id.replace(/^#/, ""), status: "active", AND: [await visibleWhere(ctx.user)] } });
   if (!old) return { error: "没有这条记忆" };
+  if (!(await canEditMemory(ctx.user, old))) {
+    return { error: old.scope === "team" ? "团队记忆只有管理员能修改" : "没有修改这条记忆的权限" };
+  }
   return remember(ctx, {
     kind: old.kind,
     title: a.title?.trim() || old.title,
@@ -132,8 +138,13 @@ export async function forgetMemory(ctx: MemoryCtx, id: string, basis?: string): 
     where: { id: id.replace(/^#/, ""), status: { in: ["active", "proposed"] }, AND: [await visibleWhere(user)] },
   });
   if (!m) return { error: "没有这条记忆" };
-  // AI 自己写的可以自己删；人写的要用户开口
-  if (m.createdByKind === "user" && basis !== "user_said") return { error: "这条是用户说的，只有用户要求时才能忘掉" };
+  // AI 自己写的可以自己删；人写的要用户亲口要求（读取过外部不可信内容时禁止误删）
+  if (m.createdByKind === "user") {
+    if (basis !== "user_said") return { error: "这条是用户说的，只有用户要求时才能忘掉" };
+    if (ctx.outside && !/忘|删|取消|去掉|不要记|forget|delete|remove/i.test(ctx.userText)) {
+      return { error: "本轮读过外部内容，不能自动删除用户亲口设定的记忆，请由用户明确指令删除" };
+    }
+  }
   if (!(await canEditMemory(user, m))) return { error: m.scope === "team" ? "团队记忆只有管理员能删" : "没有权限" };
   await db.aiMemory.updateMany({ where: { id: m.id }, data: { status: "archived", archivedAt: new Date() } });
   return { ok: true, title: m.title };

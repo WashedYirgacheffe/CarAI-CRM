@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/server/db";
 import { can, getCurrentUser, requireUser, type CurrentUser } from "@/server/auth";
 import { runnerAuth } from "@/server/matrix";
+import { touchCustomer } from "@/server/pool";
 import { googleTranslateCode } from "@/server/translate";
 import { looksForeign } from "@/lib/lang";
 import { resolveWechatSearchKey } from "@/lib/wechat";
@@ -22,6 +23,13 @@ export async function requireWechatUser(): Promise<CurrentUser> {
 export async function authWechatRequest(req: Request): Promise<{ tenantId: string; userId: string; deviceId: string | null } | null> {
   const runner = await runnerAuth(req);
   if (runner?.device) {
+    const u = await prisma.user.findUnique({
+      where: { id: runner.device.userId },
+      select: { isOwner: true, status: true, role: { select: { permissions: true } } },
+    });
+    if (!u || u.status !== "ACTIVE") return null;
+    const allowed = u.isOwner || u.role.permissions.includes("wechat.use") || u.role.permissions.includes("whatsapp.use");
+    if (!allowed) return null;
     return { tenantId: runner.tenantId, userId: runner.device.userId, deviceId: runner.device.id };
   }
   const user = await getCurrentUser();
@@ -51,6 +59,7 @@ export async function expireStagedWechatMessages(accountId: string) {
 export async function matchWechatCustomer(
   tenantId: string,
   peer: { wechatNo?: string | null; remark?: string | null; name?: string | null },
+  remarkPrefix?: string | null,
 ): Promise<{ customerId: string; contactId: string | null } | null> {
   const wechatNo = peer.wechatNo?.trim();
   if (wechatNo) {
@@ -61,10 +70,15 @@ export async function matchWechatCustomer(
     if (hit) return { customerId: hit.customerId, contactId: hit.id };
   }
 
+  const customPrefix = remarkPrefix?.trim();
   const candidates = [peer.remark?.trim(), peer.name?.trim()].filter((v): v is string => !!v && v.length >= 2);
   for (const raw of candidates) {
-    // 去掉常见的白名单前缀（如 "客户-"、"[客户]"）再匹配
-    const clean = raw.replace(/^(?:客户[-_：:\s]*|\[客户\]\s*)/i, "").trim();
+    // 先剥离企业/个人自定义白名单前缀（如 "VIP-"），再剥离常见默认前缀（如 "客户-"、"[客户]"）
+    let clean = raw;
+    if (customPrefix && clean.toLowerCase().startsWith(customPrefix.toLowerCase())) {
+      clean = clean.slice(customPrefix.length).trim();
+    }
+    clean = clean.replace(/^(?:客户[-_：:\s]*|\[客户\]\s*)/i, "").trim();
     if (clean.length < 2) continue;
     const contact = await prisma.contact.findFirst({
       where: {
@@ -164,11 +178,11 @@ export async function ingestWechatSync(
     let isNewChat = false;
     if (!chat) {
       isNewChat = true;
-      const matched = await matchWechatCustomer(tenantId, {
-        wechatNo: t.wechatNo,
-        remark: t.remark,
-        name: t.name,
-      });
+      const matched = await matchWechatCustomer(
+        tenantId,
+        { wechatNo: t.wechatNo, remark: t.remark, name: t.name },
+        account.remarkPrefix,
+      );
       chat = await prisma.wxChat.create({
         data: {
           tenantId,
@@ -195,11 +209,11 @@ export async function ingestWechatSync(
       if (t.muted === true && !chat.muted) updates.muted = true;
       if (t.pinned === true && !chat.pinnedAt) updates.pinnedAt = now;
       if (!chat.customerId) {
-        const matched = await matchWechatCustomer(tenantId, {
-          wechatNo: t.wechatNo ?? chat.wechatNo,
-          remark: t.remark ?? chat.remark,
-          name: t.name ?? chat.name,
-        });
+        const matched = await matchWechatCustomer(
+          tenantId,
+          { wechatNo: t.wechatNo ?? chat.wechatNo, remark: t.remark ?? chat.remark, name: t.name ?? chat.name },
+          account.remarkPrefix,
+        );
         if (matched) {
           updates.customerId = matched.customerId;
           updates.contactId = matched.contactId;
@@ -222,16 +236,23 @@ export async function ingestWechatSync(
       const wxMsgId = m.wxMsgId?.trim() || `h:${shortHash(`${chat.id}|${Math.floor(at.getTime() / 1000)}|${m.fromMe ? 1 : 0}|${normBody(body).slice(0, 200)}`)}`;
       const msgType = m.type ?? "text";
 
-      // 发送回执自动闭环：认领同会话最近 15 分钟内已上屏待确认的草稿
-      if (m.fromMe) {
+      // 先检查该 wxMsgId 是否已入库，防止历史已发消息顶替掉刚上屏的新 STAGED 草稿
+      const alreadyExists = await prisma.wxMessage.findUnique({
+        where: { accountId_wxMsgId: { accountId: account.id, wxMsgId } },
+        select: { id: true, body: true, quoteText: true, senderAvatar: true, mediaMeta: true },
+      });
+
+      // 发送回执自动闭环：仅对新出现的自己发出的消息，认领同会话在上屏时间前后 [-60s, +15m] 内的待确认草稿
+      if (m.fromMe && !alreadyExists) {
         const recentWindow = new Date(at.getTime() - 15 * 60_000);
+        const upperWindow = new Date(at.getTime() + 60_000);
         const stagedList = await prisma.wxMessage.findMany({
           where: {
             chatId: chat.id,
             fromMe: true,
             wxMsgId: null,
             status: { in: ["STAGED", "UNCONFIRMED"] },
-            stagedAt: { gte: recentWindow },
+            stagedAt: { gte: recentWindow, lte: upperWindow },
           },
           orderBy: { stagedAt: "desc" },
           take: 10,
@@ -251,37 +272,41 @@ export async function ingestWechatSync(
         }
       }
 
-      const created = await prisma.wxMessage
-        .create({
-          data: {
-            tenantId,
-            accountId: account.id,
-            chatId: chat.id,
-            wxMsgId,
-            fromMe: m.fromMe,
-            senderName: m.senderName?.trim() || null,
-            senderAvatar: m.senderAvatar?.trim() || null,
-            type: msgType,
-            body,
-            quoteSender: m.quoteSender?.trim() || null,
-            quoteText: m.quoteText?.trim() || null,
-            mediaName: m.mediaName?.trim() || null,
-            mediaSize: m.mediaSize ?? null,
-            mediaMeta: (m.mediaMeta as object | undefined) ?? undefined,
-            status: m.fromMe ? "SENT" : "RECEIVED",
-            confirmedAt: m.fromMe ? at : null,
-            timestamp: at,
-          },
-          select: { id: true },
-        })
-        .catch(() => null);
+      const created = alreadyExists
+        ? null
+        : await prisma.wxMessage
+            .create({
+              data: {
+                tenantId,
+                accountId: account.id,
+                chatId: chat.id,
+                wxMsgId,
+                fromMe: m.fromMe,
+                senderName: m.senderName?.trim() || null,
+                senderAvatar: m.senderAvatar?.trim() || null,
+                type: msgType,
+                body,
+                quoteSender: m.quoteSender?.trim() || null,
+                quoteText: m.quoteText?.trim() || null,
+                mediaName: m.mediaName?.trim() || null,
+                mediaSize: m.mediaSize ?? null,
+                mediaMeta: (m.mediaMeta as object | undefined) ?? undefined,
+                status: m.fromMe ? "SENT" : "RECEIVED",
+                confirmedAt: m.fromMe ? at : null,
+                timestamp: at,
+              },
+              select: { id: true },
+            })
+            .catch(() => null);
 
       if (!created) {
         // 自愈旧版已入库的引用 XML / 缺失头像与媒体元数据记录
-        const existing = await prisma.wxMessage.findUnique({
-          where: { accountId_wxMsgId: { accountId: account.id, wxMsgId } },
-          select: { id: true, body: true, quoteText: true, senderAvatar: true, mediaMeta: true },
-        });
+        const existing =
+          alreadyExists ??
+          (await prisma.wxMessage.findUnique({
+            where: { accountId_wxMsgId: { accountId: account.id, wxMsgId } },
+            select: { id: true, body: true, quoteText: true, senderAvatar: true, mediaMeta: true },
+          }));
         if (existing) {
           const looksRawXml = existing.body.includes("<appmsg") || existing.body.includes("<?xml") || existing.body.includes("<type>57</type>");
           const incomingForwardOrMedia =
@@ -350,6 +375,10 @@ export async function ingestWechatSync(
         data: chatUpdate,
       });
     }
+    // 同步微信往来后刷新客户最近联系时间，避免持续微信沟通的客户被误回收进公海或跳过记忆扫描
+    if (chat.customerId && lastMsg) {
+      await touchCustomer(tenantId, chat.customerId, lastMsg.at, ["lastContactAt"]).catch(() => {});
+    }
   }
 
   await prisma.wxAccount.update({
@@ -388,20 +417,43 @@ export async function ingestWechatSync(
   return { accountId: account.id, inserted, confirmed };
 }
 
-/** 获取桌面端所需的白名单与同步策略配置 */
+/** 获取桌面端所需的白名单与同步策略配置（联系人白名单按当前用户客户数据范围隔离） */
 export async function getWechatSyncConfig(tenantId: string, userId: string) {
-  const account = await ensureWxAccount(tenantId, userId);
+  const [account, actor] = await Promise.all([
+    ensureWxAccount(tenantId, userId),
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { isOwner: true, departmentId: true, role: { select: { dataScope: true, permissions: true } } },
+    }),
+  ]);
+  const canViewCust = !!actor && (actor.isOwner || actor.role.permissions.includes("customer.view"));
+  let contactWhere: Record<string, unknown> | null = null;
+  if (canViewCust && actor) {
+    if (actor.isOwner || actor.role.dataScope === "ALL") {
+      contactWhere = { tenantId, wechat: { not: null } };
+    } else if (actor.role.dataScope === "DEPARTMENT" && actor.departmentId) {
+      const members = await prisma.user.findMany({
+        where: { tenantId, departmentId: actor.departmentId },
+        select: { id: true },
+      });
+      contactWhere = { tenantId, wechat: { not: null }, customer: { ownerId: { in: members.map((m) => m.id) } } };
+    } else {
+      contactWhere = { tenantId, wechat: { not: null }, customer: { ownerId: userId } };
+    }
+  }
   const [chats, contacts] = await Promise.all([
     prisma.wxChat.findMany({
       where: { accountId: account.id, syncEnabled: true, archived: false },
       select: { wxKey: true, wechatNo: true, remark: true, name: true, customerId: true },
       take: 500,
     }),
-    prisma.contact.findMany({
-      where: { tenantId, wechat: { not: null } },
-      select: { wechat: true, name: true },
-      take: 500,
-    }),
+    contactWhere
+      ? prisma.contact.findMany({
+          where: contactWhere,
+          select: { wechat: true, name: true },
+          take: 500,
+        })
+      : Promise.resolve([]),
   ]);
 
   return {

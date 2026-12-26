@@ -152,7 +152,7 @@ function buildUpdaterHtml() {
   <div id="actions" class="actions"></div>
 </div>
 <script>
-  const { ipcRenderer } = require("electron");
+  const api = window.updaterApi;
   const $ = (id) => document.getElementById(id);
 
   function fmtMb(bytes) {
@@ -192,7 +192,7 @@ function buildUpdaterHtml() {
       const btn = document.createElement("button");
       btn.className = "btn-primary";
       btn.textContent = "知道了";
-      btn.onclick = () => ipcRenderer.send("updater:action", "close");
+      btn.onclick = () => api.action("close");
       actions.appendChild(btn);
     } else if (s.status === "downloading") {
       icon.textContent = "↓";
@@ -226,19 +226,19 @@ function buildUpdaterHtml() {
       const quitBtn = document.createElement("button");
       quitBtn.className = "btn-ghost";
       quitBtn.textContent = "退出";
-      quitBtn.onclick = () => ipcRenderer.send("updater:action", "quit");
+      quitBtn.onclick = () => api.action("quit");
       actions.appendChild(quitBtn);
 
       const retryBtn = document.createElement("button");
       retryBtn.className = "btn-primary";
       retryBtn.textContent = s.stage === "download" ? "重新下载" : "重试检查";
-      retryBtn.onclick = () => ipcRenderer.send("updater:action", "retry");
+      retryBtn.onclick = () => api.action("retry");
       actions.appendChild(retryBtn);
     }
   }
 
-  ipcRenderer.on("updater:state", (_e, s) => render(s));
-  ipcRenderer.send("updater:ready");
+  api.onState((s) => render(s));
+  api.ready();
 </script>
 </body>
 </html>`;
@@ -310,8 +310,10 @@ export function startUpdater({ crmUrl, onChange, onHideMainWindow, onQuitForUpda
       autoHideMenuBar: true,
       backgroundColor: "#ffffff",
       webPreferences: {
-        nodeIntegration: true,
-        contextIsolation: false,
+        preload: path.join(import.meta.dirname, "updater-preload.cjs"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
       },
     });
     popup.on("close", (e) => {
@@ -400,13 +402,19 @@ done
 BACKUP_APP="\${TARGET_APP}.bak.$$"
 rm -rf "$BACKUP_APP"
 if [ -d "$TARGET_APP" ]; then
-  mv "$TARGET_APP" "$BACKUP_APP" || exit 1
+  if ! mv "$TARGET_APP" "$BACKUP_APP"; then
+    open -n "$TARGET_APP" 2>/dev/null || true
+    rm -rf "$WORK_DIR" "$ZIP_FILE" "$0" 2>/dev/null || true
+    exit 1
+  fi
 fi
 if ditto "$NEW_APP" "$TARGET_APP"; then
   rm -rf "$BACKUP_APP"
 else
   rm -rf "$TARGET_APP"
   [ -d "$BACKUP_APP" ] && mv "$BACKUP_APP" "$TARGET_APP"
+  open -n "$TARGET_APP" 2>/dev/null || true
+  rm -rf "$WORK_DIR" "$ZIP_FILE" "$0" 2>/dev/null || true
   exit 1
 fi
 
@@ -425,8 +433,12 @@ rm -rf "$WORK_DIR" "$ZIP_FILE" "$0" 2>/dev/null || true
     }
 
     if (process.platform === "win32") {
-      // NSIS 静默覆盖安装（package.json 已配置 runAfterFinish: true，装完自动拉起新版）
-      const child = spawn(filePath, ["/S"], {
+      // NSIS /S 静默安装会跳过 Finish 页，借助后台 cmd 串联安装并在装完后自动拉起新版应用
+      const batPath = path.join(os.tmpdir(), `cheche-install-${Date.now()}.cmd`);
+      const esc = (s) => String(s).replace(/"/g, '""');
+      const bat = `@echo off\r\n"${esc(filePath)}" /S\r\nstart "" "${esc(process.execPath)}"\r\ndel "%~f0"\r\n`;
+      fs.writeFileSync(batPath, bat, "utf8");
+      const child = spawn("cmd.exe", ["/c", batPath], {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
@@ -525,11 +537,12 @@ rm -rf "$WORK_DIR" "$ZIP_FILE" "$0" 2>/dev/null || true
       });
       ws = null;
 
-      if (rel.sha512) {
-        const actualSha512 = hash.digest("base64");
-        if (actualSha512 !== rel.sha512) {
-          throw new Error("安装包完整性校验失败，请重新下载");
-        }
+      if (!rel.sha512) {
+        throw new Error("更新清单缺少 SHA-512 校验值，已拒绝安装");
+      }
+      const actualSha512 = hash.digest("base64");
+      if (actualSha512 !== rel.sha512) {
+        throw new Error("安装包完整性校验失败，请重新下载");
       }
 
       if (fs.existsSync(destPath)) fs.unlinkSync(destPath);

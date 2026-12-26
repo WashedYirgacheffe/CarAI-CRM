@@ -6,6 +6,8 @@ import { ensureWxAccount, ingestWechatSync, requireWechatUser, stageWechatReply 
 import { parsePastedWechatLog } from "@/lib/wechat";
 import { aiComplete, aiConfigured } from "@/server/ai";
 import { can } from "@/server/auth";
+import { getCustomerForUser } from "@/server/customers";
+import { ownedWhere } from "@/server/scope";
 
 export async function createWechatChatAction(input: {
   wechatNo?: string;
@@ -32,6 +34,13 @@ export async function createWechatChatAction(input: {
     return { ok: true, chatId: existing.id, existed: true };
   }
 
+  let validCustomerId: string | null = null;
+  if (input.customerId) {
+    const found = await getCustomerForUser(user, input.customerId);
+    if (!found?.access.edit) return { error: "目标客户不存在或无权关联" };
+    validCustomerId = found.customer.id;
+  }
+
   const chat = await prisma.wxChat.create({
     data: {
       tenantId: user.tenantId,
@@ -42,7 +51,7 @@ export async function createWechatChatAction(input: {
       name,
       isGroup: !!input.isGroup,
       syncEnabled: true,
-      customerId: input.customerId || null,
+      customerId: validCustomerId,
       lastMessageAt: new Date(),
     },
   });
@@ -112,14 +121,17 @@ export async function linkWechatCustomerAction(chatId: string, customerId: strin
   if (!chat) return { error: "会话不存在" };
 
   let contactId: string | null = null;
+  let validCustomerId: string | null = null;
   if (customerId) {
+    const found = await getCustomerForUser(user, customerId);
+    if (!found?.access.edit) return { error: "只能关联你有编辑权限的客户" };
+    validCustomerId = found.customer.id;
     const db = tenantDb(user.tenantId);
-    const customer = await db.customer.findFirst({
-      where: { id: customerId },
-      select: { id: true, contacts: { orderBy: { isPrimary: "desc" }, take: 1, select: { id: true, wechat: true } } },
+    const primary = await db.contact.findFirst({
+      where: { customerId: validCustomerId },
+      orderBy: { isPrimary: "desc" },
+      select: { id: true, wechat: true },
     });
-    if (!customer) return { error: "客户不存在" };
-    const primary = customer.contacts[0];
     if (primary) {
       contactId = primary.id;
       if (chat.wechatNo && !primary.wechat) {
@@ -130,7 +142,7 @@ export async function linkWechatCustomerAction(chatId: string, customerId: strin
 
   await prisma.wxChat.update({
     where: { id: chat.id },
-    data: { customerId: customerId || null, contactId },
+    data: { customerId: validCustomerId, contactId },
   });
 
   revalidatePath("/wechat");
@@ -151,7 +163,7 @@ export async function stageWechatMessageAction(input: { chatId: string; body: st
   }
 }
 
-export async function confirmWechatMessageAction(messageId: string, status: "SENT" | "FAILED", error?: string) {
+export async function confirmWechatMessageAction(messageId: string, status: "SENT" | "FAILED" | "STAGED", error?: string) {
   const user = await requireWechatUser();
   const account = await ensureWxAccount(user.tenantId, user.id);
   const msg = await prisma.wxMessage.findFirst({
@@ -159,11 +171,13 @@ export async function confirmWechatMessageAction(messageId: string, status: "SEN
   });
   if (!msg) return { error: "消息不存在" };
 
+  const now = new Date();
   await prisma.wxMessage.update({
     where: { id: msg.id },
     data: {
       status,
-      confirmedAt: status === "SENT" ? new Date() : null,
+      confirmedAt: status === "SENT" ? now : null,
+      ...(status === "STAGED" ? { stagedAt: now } : {}),
       error: status === "FAILED" ? (error || "上屏失败").slice(0, 300) : null,
     },
   });
@@ -259,27 +273,36 @@ export async function updateWechatSettingsAction(input: {
 
 export async function searchCustomersForWechatAction(query: string) {
   const user = await requireWechatUser();
+  if (!can(user, "customer.view")) return [];
   const db = tenantDb(user.tenantId);
+  const scope = await ownedWhere(user);
   const q = query.trim();
   const rows = await db.customer.findMany({
-    where: q
-      ? {
-          OR: [
-            { name: { contains: q, mode: "insensitive" } },
-            {
-              contacts: {
-                some: {
-                  OR: [
-                    { name: { contains: q, mode: "insensitive" } },
-                    { nickname: { contains: q, mode: "insensitive" } },
-                    { wechat: { contains: q, mode: "insensitive" } },
-                  ],
-                },
+    where: {
+      AND: [
+        scope,
+        ...(q
+          ? [
+              {
+                OR: [
+                  { name: { contains: q, mode: "insensitive" as const } },
+                  {
+                    contacts: {
+                      some: {
+                        OR: [
+                          { name: { contains: q, mode: "insensitive" as const } },
+                          { nickname: { contains: q, mode: "insensitive" as const } },
+                          { wechat: { contains: q, mode: "insensitive" as const } },
+                        ],
+                      },
+                    },
+                  },
+                ],
               },
-            },
-          ],
-        }
-      : {},
+            ]
+          : []),
+      ],
+    },
     orderBy: { updatedAt: "desc" },
     take: 20,
     select: {

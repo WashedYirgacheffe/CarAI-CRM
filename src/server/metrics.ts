@@ -99,7 +99,11 @@ async function rows(user: CurrentUser, metric: MetricKey, start: Date, end: Date
     }
     case "payment_amount": {
       const ps = await prisma.orderPayment.findMany({
-        where: { tenantId: t, receivedAt: when, ...(ids ? { order: { ownerId: { in: ids } } } : {}) },
+        where: {
+          tenantId: t,
+          receivedAt: when,
+          order: { status: { notIn: [...ORDER_NOT_COUNTED] }, ...(ids ? { ownerId: { in: ids } } : {}) },
+        },
         select: { receivedAt: true, amount: true, order: { select: { ownerId: true, exchangeRate: true } } },
         take: LIMIT,
       });
@@ -153,7 +157,7 @@ async function rows(user: CurrentUser, metric: MetricKey, start: Date, end: Date
     }
     case "wa_sent": {
       const ws = await prisma.waMessage.findMany({
-        where: { tenantId: t, fromMe: true, timestamp: when, ...(ids ? { account: { userId: { in: ids } } } : {}) },
+        where: { tenantId: t, fromMe: true, status: { not: "FAILED" }, timestamp: when, ...(ids ? { account: { userId: { in: ids } } } : {}) },
         select: { timestamp: true, account: { select: { userId: true } } },
         take: LIMIT,
       });
@@ -228,10 +232,10 @@ export async function teamSummary(user: CurrentUser, range: RangeKey): Promise<{
   const r = resolveRange(range, user.timezone);
   const members = await scopeMembers(user);
   const [orders, quotes, follows, customers, leads] = await Promise.all([
-    rows(user, "deal_amount", r.start, r.end),
+    can(user, "order.view") ? rows(user, "deal_amount", r.start, r.end) : [],
     can(user, "quotation.view") ? rows(user, "quote_count", r.start, r.end) : [],
-    rows(user, "followup_count", r.start, r.end),
-    rows(user, "customer_count", r.start, r.end),
+    can(user, "customer.view") ? rows(user, "followup_count", r.start, r.end) : [],
+    can(user, "customer.view") ? rows(user, "customer_count", r.start, r.end) : [],
     can(user, "lead.view") ? rows(user, "lead_count", r.start, r.end) : [],
   ]);
   const of = (xs: Row[], id: string, sum = false) => xs.filter((x) => x.owner === id).reduce((n, x) => n + (sum ? x.v : 1), 0);

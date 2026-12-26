@@ -1,6 +1,7 @@
 import { prisma } from "@/server/db";
 import { enqueueMatrixJob, logMatrixEvent, runnableAccounts } from "@/server/matrix";
 import { kickCloud } from "@/server/matrix-cloud";
+import { finishTransfer } from "@/server/matrix-transfer";
 import { scheduleInboxSync, settleReplies } from "@/server/inbox";
 import { AUTO_CHECK_EVERY_MS, JOB_TIMEOUT_MS, RUNNER_STALE_MS, WATCH_STALE_MS } from "@/lib/matrix";
 
@@ -25,7 +26,11 @@ async function fail(jobs: { id: string; tenantId: string; accountId: string; kin
     });
     if (!r.count) continue;
     if (j.kind === "login") await prisma.matrixAccount.updateMany({ where: { id: j.accountId, status: "pending" }, data: { status: "new" } });
-    if (j.kind === "reply") await settleReplies(j.accountId, [], error);
+    if (j.kind === "reply") await settleReplies(j.accountId, [], error, { failQueued: true });
+    if (j.kind === "export" || j.kind === "import") {
+      const fullJob = await prisma.matrixJob.findUnique({ where: { id: j.id } });
+      if (fullJob) await finishTransfer(fullJob, false, {}, error).catch(() => {});
+    }
     await logMatrixEvent({ tenantId: j.tenantId, accountId: j.accountId, action: `${j.kind}:timeout`, detail: error });
   }
   return jobs.length;

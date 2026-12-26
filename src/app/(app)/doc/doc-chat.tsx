@@ -438,7 +438,7 @@ export function DocChat({
   async function send(raw: string, opts?: { type?: DocType | null; data?: DocData }) {
     const message = raw.trim();
     const curAtts = opts ? [] : attachments;
-    if ((!message && !curAtts.length) || busy || !enabled) return;
+    if ((!message && !curAtts.length) || busy || extracting || !enabled) return;
     const history = historyOf(latest.current.messages);
     const snapshotBefore = structuredClone(opts?.data ?? latest.current.data);
     const started = Date.now();
@@ -492,7 +492,9 @@ export function DocChat({
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         let buf = "";
+        let fillEnded = false;
         const handleFill = (e: FillEvent) => {
+          if (e.t === "done" || e.t === "error") fillEnded = true;
           onFillAction({ type: "event", e });
           switch (e.t) {
             case "status":
@@ -527,6 +529,15 @@ export function DocChat({
             }
           }
         }
+        buf += dec.decode();
+        if (buf.trim()) {
+          try {
+            handleFill(JSON.parse(buf.trim()) as FillEvent);
+          } catch {
+            /* 末尾半行忽略 */
+          }
+        }
+        if (!fillEnded) onFillAction({ type: "event", e: { t: "done" } });
         return;
       }
       const res = await fetch("/api/ai/doc", {
@@ -594,6 +605,14 @@ export function DocChat({
           }
         }
       }
+      buf += dec.decode();
+      if (buf.trim()) {
+        try {
+          handle(JSON.parse(buf.trim()) as DocEvent);
+        } catch {
+          /* 末尾半行忽略 */
+        }
+      }
     } catch (err) {
       if (!ctrl.signal.aborted) {
         const msg = (err as Error).message || "网络出错了，请重试";
@@ -601,6 +620,7 @@ export function DocChat({
         if (useFill) onFillAction?.({ type: "fail", message: msg });
       } else {
         update((m) => ({ ...m, text: m.text || "（已停止）" }));
+        if (useFill) onFillAction?.({ type: "fail", message: "已停止生成" });
       }
     } finally {
       abort.current = null;
@@ -910,9 +930,9 @@ export function DocChat({
               type="submit"
               size="icon-sm"
               variant="brand"
-              disabled={(!input.trim() && !attachments.length && !voice.active) || !enabled}
+              disabled={(!input.trim() && !attachments.length && !voice.active) || extracting || !enabled}
               aria-label="发送"
-              title="发送（Enter）"
+              title={extracting ? "正在解析附件…" : "发送（Enter）"}
             >
               <ArrowUp />
             </Button>

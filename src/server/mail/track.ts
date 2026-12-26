@@ -2,6 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { prisma } from "@/server/db";
 import { createNotification } from "@/server/notifications";
+import { extractUrlsFromText } from "@/server/mail/store";
 import { computeAcceleratedNextAt } from "@/lib/sequences";
 
 /** 对外访问的站点地址：追踪像素、点击跳转、退订链接都用它 */
@@ -56,10 +57,13 @@ async function markEnrollmentOpened(enrollmentId: string | null | undefined, now
   if (e.status === "ACTIVE" && e.sequence.unopenedFallback) {
     const nextStep = e.sequence.steps[e.step];
     if (nextStep) {
+      const fallbackDelayDays =
+        e.sequence.steps[1]?.delayDays ?? e.sequence.steps.find((s) => s.delayDays > 0)?.delayDays ?? 7;
       acceleratedNextAt = computeAcceleratedNextAt({
         lastSentAt: e.lastSentAt,
         currentNextAt: e.nextAt,
         nextStepDelayDays: nextStep.delayDays,
+        fallbackDelayDays,
         now,
       });
     }
@@ -93,14 +97,14 @@ export async function recordOpen(trackId: string, ip: string | null, userAgent: 
   await markEnrollmentOpened(m.enrollmentId, now).catch(() => {});
 }
 
-/** 记录点击，返回要跳转的地址；只允许跳到这封邮件正文里出现过的链接 */
+/** 记录点击，返回要跳转的地址；只允许精确跳到这封邮件正文里出现过的完整链接 */
 export async function recordClick(trackId: string, url: string, ip: string | null, userAgent: string | null, count = true) {
   if (!/^https?:\/\//i.test(url)) return null;
   const m = await prisma.mailMessage.findUnique({
     where: { trackId },
     select: { id: true, tenantId: true, text: true, openedAt: true, enrollmentId: true },
   });
-  if (!m || !m.text?.includes(url)) return null;
+  if (!m?.text || !extractUrlsFromText(m.text).has(url)) return null;
   if (count && !(userAgent && BOT_UA.test(userAgent))) {
     const now = new Date();
     await prisma.$transaction([
@@ -142,12 +146,15 @@ export async function unsubscribe(trackId: string) {
 
 const BOUNCE_FROM = /mailer-daemon|postmaster|mail delivery (sub)?system/i;
 const BOUNCE_SUBJECT = /undeliver|delivery (status notification|failure|has failed)|returned mail|failure notice|退信|无法投递|系统退信/i;
+/** 临时延迟警告、投递成功回执或已读回执，不应永久拉黑收件人 */
+const NON_PERMANENT_DSN = /delay(ed)?|still trying|will keep trying|warning:|relayed|delivered|success(ful)?|expanded|read receipt|已读回执|投递成功|延迟通知/i;
+const NON_PERMANENT_BODY = /(?:^|\n)\s*(?:Action:\s*(?:delayed|delivered|relayed|expanded)|Status:\s*[24]\.\d+\.\d+)/i;
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 
 /**
  * 新来信的后处理（邮件同步时调用）：
- * - 退信：找到原邮件标记退信，停掉对应序列，地址加进屏蔽名单
- * - 回复：对方回了序列里的邮件（或之后任何来信），序列自动停止，并建「客户激活」待办 + 站内/浏览器后台推送通知
+ * - 退信（仅 5xx 永久失败）：找到原邮件标记退信，停掉对应序列，地址加进屏蔽名单
+ * - 回复（排除自动回复/休假邮件）：对方或同线程同事回了序列里的邮件，序列自动停止，并建「客户激活」待办 + 通知
  */
 export async function onInboundMail(m: {
   tenantId: string;
@@ -160,9 +167,12 @@ export async function onInboundMail(m: {
   inReplyTo: string | null;
   references: string[];
   date: Date;
+  isAutomated?: boolean;
 }) {
   const refs = [m.inReplyTo, ...m.references].filter((x): x is string => !!x);
   if (BOUNCE_FROM.test(`${m.fromAddr} ${m.fromName ?? ""}`) || BOUNCE_SUBJECT.test(m.subject)) {
+    // 跳过 4xx 临时延迟警告与 2xx 投递成功通知，防止误把有效客户拉进永久黑名单
+    if (NON_PERMANENT_DSN.test(m.subject) || (m.text && NON_PERMANENT_BODY.test(m.text))) return;
     let original = refs.length
       ? await prisma.mailMessage.findFirst({ where: { accountId: m.accountId, folder: "SENT", messageId: { in: refs } }, orderBy: { date: "desc" } })
       : null;
@@ -203,10 +213,39 @@ export async function onInboundMail(m: {
     return;
   }
 
-  // 回复：这个地址在本企业里进行中的序列都停掉，并提示「已有客户激活了」
+  // 自动回复 / 休假通知 / 群发列表不视为客户人工回复激活
+  if (m.isAutomated) return;
+
+  // 回复：按发件人地址匹配 + 按线程 references/inReplyTo 匹配（支持客户换别名或同事代回）
   const email = m.fromAddr.toLowerCase();
+  const threadEnrollmentIds = refs.length
+    ? (
+        await prisma.mailMessage.findMany({
+          where: {
+            tenantId: m.tenantId,
+            accountId: m.accountId,
+            folder: "SENT",
+            messageId: { in: refs },
+            enrollmentId: { not: null },
+          },
+          select: { enrollmentId: true },
+        })
+      )
+        .map((x) => x.enrollmentId)
+        .filter((x): x is string => !!x)
+    : [];
+
   const active = await prisma.mailEnrollment.findMany({
-    where: { tenantId: m.tenantId, email, status: "ACTIVE", lastSentAt: { not: null }, sequence: { stopOnReply: true } },
+    where: {
+      tenantId: m.tenantId,
+      status: "ACTIVE",
+      lastSentAt: { not: null, lte: m.date },
+      sequence: { stopOnReply: true },
+      OR: [
+        { email },
+        ...(threadEnrollmentIds.length ? [{ id: { in: threadEnrollmentIds } }] : []),
+      ],
+    },
     select: {
       id: true,
       name: true,

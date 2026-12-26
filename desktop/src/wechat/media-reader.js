@@ -239,14 +239,29 @@ export function decodeWechatDatBuffer(raw, imgAesKey = null, imgXorKey = null) {
   return tryDecodeSingleXor(raw);
 }
 
+const SAFE_MD5_RE = /^[0-9a-f]{32}$/;
+const SAFE_MONTH_RE = /^\d{4}-\d{2}$/;
+
+const cleanMd5 = (v) => {
+  const s = String(v || "").trim().toLowerCase();
+  return SAFE_MD5_RE.test(s) ? s : null;
+};
+
+const cleanMonth = (v) => {
+  const s = String(v || "").trim();
+  return SAFE_MONTH_RE.test(s) ? s : null;
+};
+
 /** 定位某张图片的本地 .dat / .jpg 文件（同时返回全部候选，支持原图未下载时自动降级到缩略图 _t.dat） */
 export function findLocalImageCandidates(accountDir, { md5, thumbMd5, chatMd5, month }) {
   if (!accountDir) return [];
   const attachRoot = path.join(accountDir, "msg", "attach");
   if (!fs.existsSync(attachRoot)) return [];
 
-  const md5s = Array.from(new Set([md5, thumbMd5].filter(Boolean).map((s) => String(s).toLowerCase())));
+  const md5s = Array.from(new Set([cleanMd5(md5), cleanMd5(thumbMd5)].filter(Boolean)));
   if (md5s.length === 0) return [];
+  const safeChatMd5 = cleanMd5(chatMd5);
+  const safeMonth = cleanMonth(month);
 
   const found = [];
   const addIfExists = (p) => {
@@ -277,7 +292,7 @@ export function findLocalImageCandidates(accountDir, { md5, thumbMd5, chatMd5, m
 
   const searchChatDir = (chatDir) => {
     if (!fs.existsSync(chatDir)) return;
-    if (month) scanImgDir(path.join(chatDir, month, "Img"));
+    if (safeMonth) scanImgDir(path.join(chatDir, safeMonth, "Img"));
     if (found.length > 0) return;
     try {
       const months = fs
@@ -287,7 +302,7 @@ export function findLocalImageCandidates(accountDir, { md5, thumbMd5, chatMd5, m
         .sort()
         .reverse();
       for (const m of months) {
-        if (m === month) continue;
+        if (m === safeMonth) continue;
         scanImgDir(path.join(chatDir, m, "Img"));
         if (found.length > 0) return;
       }
@@ -296,7 +311,7 @@ export function findLocalImageCandidates(accountDir, { md5, thumbMd5, chatMd5, m
     }
   };
 
-  if (chatMd5) searchChatDir(path.join(attachRoot, chatMd5));
+  if (safeChatMd5) searchChatDir(path.join(attachRoot, safeChatMd5));
   if (found.length > 0) return found;
 
   try {
@@ -317,8 +332,9 @@ export function findLocalVideoMedia(accountDir, { md5, rawMd5, thumbMd5, month }
   const videoRoot = path.join(accountDir, "msg", "video");
   if (!fs.existsSync(videoRoot)) return { thumbPath: null, videoPath: null };
 
-  const keys = Array.from(new Set([md5, rawMd5, thumbMd5].filter(Boolean).map((s) => String(s).toLowerCase())));
+  const keys = Array.from(new Set([cleanMd5(md5), cleanMd5(rawMd5), cleanMd5(thumbMd5)].filter(Boolean)));
   if (keys.length === 0) return { thumbPath: null, videoPath: null };
+  const safeMonth = cleanMonth(month);
 
   let thumbPath = null;
   let videoPath = null;
@@ -359,7 +375,7 @@ export function findLocalVideoMedia(accountDir, { md5, rawMd5, thumbMd5, month }
     }
   };
 
-  if (month) checkDir(path.join(videoRoot, month));
+  if (safeMonth) checkDir(path.join(videoRoot, safeMonth));
   if (!thumbPath || !videoPath) {
     try {
       const months = fs
@@ -369,7 +385,7 @@ export function findLocalVideoMedia(accountDir, { md5, rawMd5, thumbMd5, month }
         .sort()
         .reverse();
       for (const m of months) {
-        if (m === month) continue;
+        if (m === safeMonth) continue;
         checkDir(path.join(videoRoot, m));
         if (thumbPath && videoPath) break;
       }
@@ -385,6 +401,7 @@ export function findLocalFilePath(accountDir, { filename, month }) {
   if (!accountDir || !filename) return null;
   const fileRoot = path.join(accountDir, "msg", "file");
   if (!fs.existsSync(fileRoot)) return null;
+  const safeMonth = cleanMonth(month);
 
   const targetName = path.basename(String(filename).trim());
   const targetLower = targetName.toLowerCase();
@@ -410,8 +427,8 @@ export function findLocalFilePath(accountDir, { filename, month }) {
     return null;
   };
 
-  if (month) {
-    const direct = checkMonthDir(path.join(fileRoot, month));
+  if (safeMonth) {
+    const direct = checkMonthDir(path.join(fileRoot, safeMonth));
     if (direct) return direct;
   }
 
@@ -423,7 +440,7 @@ export function findLocalFilePath(accountDir, { filename, month }) {
       .sort()
       .reverse();
     for (const m of months) {
-      if (m === month) continue;
+      if (m === safeMonth) continue;
       const found = checkMonthDir(path.join(fileRoot, m));
       if (found) return found;
     }

@@ -14,7 +14,7 @@ async function load(token: string) {
   if (!payload) return null;
   const to = parseProductPayload(payload);
   const p = await prisma.product.findUnique({ where: { id: to.productId } });
-  if (!p) return null;
+  if (!p || p.status !== "ACTIVE") return null;
   const chat = to.chatId
     ? await prisma.waChat.findFirst({ where: { id: to.chatId, tenantId: p.tenantId }, select: { id: true, account: { select: { phone: true } } } })
     : null;

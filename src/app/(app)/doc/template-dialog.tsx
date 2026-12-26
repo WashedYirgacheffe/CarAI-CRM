@@ -87,7 +87,7 @@ function TemplateMappingEditor({
       const res = await fetch(`/api/trade-docs/templates/${active.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reanalyze: true, sheetName: draftSheet || null }),
+        body: JSON.stringify({ reanalyze: true, docType: draftType, sheetName: draftSheet || null }),
       });
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
@@ -108,7 +108,11 @@ function TemplateMappingEditor({
   function updateCell(idx: number, patch: Partial<CellMapping>) {
     setDraftMapping((m) => ({
       ...m,
-      cells: (m.cells ?? []).map((c, i) => (i === idx ? { ...c, ...patch } : c)),
+      cells: (m.cells ?? []).map((c, i) =>
+        i === idx
+          ? { ...c, ...patch, ...(patch.field && patch.field !== c.field ? { pattern: undefined } : {}) }
+          : c,
+      ),
     }));
   }
 
@@ -134,7 +138,11 @@ function TemplateMappingEditor({
   function updateDocxTarget(idx: number, patch: Partial<DocxTargetMapping>) {
     setDraftMapping((m) => ({
       ...m,
-      docxTargets: (m.docxTargets ?? []).map((t, i) => (i === idx ? { ...t, ...patch } : t)),
+      docxTargets: (m.docxTargets ?? []).map((t, i) =>
+        i === idx
+          ? { ...t, ...patch, ...(patch.field && patch.field !== t.field ? { pattern: undefined } : {}) }
+          : t,
+      ),
     }));
   }
 

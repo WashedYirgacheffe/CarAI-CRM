@@ -617,7 +617,12 @@ export async function readLocalWechatHistory({
   maxSessions = 60,
   maxMessagesPerSession = 80,
 }) {
-  const { DatabaseSync } = await import("node:sqlite");
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import("node:sqlite"));
+  } catch {
+    throw new Error("当前桌面端内置运行环境不支持本地 SQLite 读取（旧版 macOS 兼容包不支持），请改用 chatlog 服务或升级系统后使用标准桌面端");
+  }
   const workDir = decryptedDir && fs.existsSync(decryptedDir) ? decryptedDir : path.join(cacheDir, "decrypted");
   const usePlainDir = !!(decryptedDir && fs.existsSync(decryptedDir));
 
@@ -942,7 +947,12 @@ function readV3Databases({ DatabaseSync, prepareDb, dbRoot, remoteCfg, maxSessio
       if (/^MSG\d+\.db$/i.test(f)) msgFiles.push(`Multi/${f}`);
     }
   }
-  msgFiles.sort().reverse();
+  // 按分片序号数值倒序排列，避免 MSG10.db 按字典序排在 MSG9.db 后面被截断
+  msgFiles.sort((a, b) => {
+    const na = Number(/MSG(\d+)\.db$/i.exec(a)?.[1] ?? 0);
+    const nb = Number(/MSG(\d+)\.db$/i.exec(b)?.[1] ?? 0);
+    return nb - na;
+  });
 
   const byTalker = new Map();
   for (const rel of msgFiles.slice(0, 4)) {

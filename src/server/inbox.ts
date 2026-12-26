@@ -5,6 +5,7 @@ import { prisma } from "@/server/db";
 import { can, type CurrentUser } from "@/server/auth";
 import { enqueueMatrixJob, logMatrixEvent, runnableAccounts } from "@/server/matrix";
 import { kickCloud } from "@/server/matrix-cloud";
+import { touchCustomer } from "@/server/pool";
 import { googleTranslateCode } from "@/server/translate";
 import { looksForeign } from "@/lib/lang";
 import { WATCH_STALE_MS } from "@/lib/matrix";
@@ -224,6 +225,9 @@ export async function ingestInbox(tenantId: string, accountId: string, data: Inb
         },
       });
     }
+    if (thread.customerId && last) {
+      await touchCustomer(tenantId, thread.customerId, last.at, ["lastContactAt"]).catch(() => {});
+    }
   }
 
   await prisma.matrixAccount.update({ where: { id: accountId }, data: { inboxAt: new Date() } });
@@ -264,18 +268,25 @@ export async function claimReplies(accountId: string) {
   return rows.map((r) => ({ id: r.id, text: r.body, thread: { key: r.thread.externalId, url: r.thread.url, name: r.thread.peerName } }));
 }
 
-/** 回复任务结束：按运行器回报更新每条消息；没回报到的算失败 */
-export async function settleReplies(accountId: string, results: { id: string; ok: boolean; error?: string }[], fallbackError: string | null) {
+/** 回复任务结束：按运行器回报更新每条消息；没回报到的算失败。超时/取消/解绑时传 failQueued=true 避免僵尸重排死循环 */
+export async function settleReplies(
+  accountId: string,
+  results: { id: string; ok: boolean; error?: string }[],
+  fallbackError: string | null,
+  opts?: { failQueued?: boolean },
+) {
   for (const r of results) {
     await prisma.socialMessage.updateMany({
       where: { id: r.id, status: "sending" },
       data: r.ok ? { status: "sent", error: null } : { status: "failed", error: (r.error ?? "发送失败").slice(0, 300) },
     });
   }
+  const failStatuses = opts?.failQueued ? ["sending", "queued"] : ["sending"];
   await prisma.socialMessage.updateMany({
-    where: { status: "sending", thread: { accountId }, id: { notIn: results.map((r) => r.id) } },
+    where: { status: { in: failStatuses }, thread: { accountId }, id: { notIn: results.map((r) => r.id) } },
     data: { status: "failed", error: (fallbackError ?? "运行器没有回报发送结果").slice(0, 300) },
   });
+  if (opts?.failQueued) return;
   // 跑的时候又有新消息排进来：再排一个
   const left = await prisma.socialMessage.findFirst({ where: { status: "queued", thread: { accountId } }, select: { tenantId: true } });
   if (left) await enqueueMatrixJob({ tenantId: left.tenantId, accountId, kind: "reply", userId: null });

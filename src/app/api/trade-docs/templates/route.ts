@@ -1,4 +1,4 @@
-import { getCurrentUser } from "@/server/auth";
+import { can, getCurrentUser } from "@/server/auth";
 import { createDocTemplate, listDocTemplates } from "@/server/doc-templates";
 import { canUseTradeDocs } from "@/server/trade-docs";
 import { isDocType } from "@/lib/trade-docs/schema";
@@ -6,6 +6,17 @@ import { isDocType } from "@/lib/trade-docs/schema";
 export const maxDuration = 120;
 
 const MAX_BYTES = 15 * 1024 * 1024;
+
+function canManageDocTemplates(user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>) {
+  return (
+    user.isOwner ||
+    can(user, "settings.business") ||
+    can(user, "order.create") ||
+    can(user, "order.edit") ||
+    can(user, "quotation.create") ||
+    can(user, "quotation.edit")
+  );
+}
 
 /** 列出本企业已上传的自定义单据模板 */
 export async function GET() {
@@ -19,7 +30,9 @@ export async function GET() {
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "请先登录" }, { status: 401 });
-  if (!canUseTradeDocs(user)) return Response.json({ error: "没有权限" }, { status: 403 });
+  if (user.apiToken?.readonly) return Response.json({ error: "只读 API Key 不能上传模板" }, { status: 403 });
+  if (!canUseTradeDocs(user) || !canManageDocTemplates(user)) return Response.json({ error: "没有权限管理企业单据模板" }, { status: 403 });
+  if (!can(user, "ai.use")) return Response.json({ error: "上传模板需要 AI 使用权限" }, { status: 403 });
 
   const fd = await request.formData().catch(() => null);
   const file = fd?.get("file");

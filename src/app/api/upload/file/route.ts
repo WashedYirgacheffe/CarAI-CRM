@@ -10,6 +10,7 @@ import { MAX_FILE_BYTES } from "@/lib/files";
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "请先登录" }, { status: 401 });
+  if (user.apiToken?.readonly) return Response.json({ error: "只读令牌禁止上传文件" }, { status: 403 });
   const size = Number(request.headers.get("content-length") ?? NaN);
   if (!request.body || !Number.isFinite(size) || size <= 0)
     return Response.json({ error: "没有收到文件" }, { status: 400 });

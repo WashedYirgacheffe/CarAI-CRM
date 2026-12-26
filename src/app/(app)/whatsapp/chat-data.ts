@@ -1,6 +1,8 @@
 import "server-only";
 import { waMediaOf } from "@/components/crm/wa-media";
-import type { CurrentUser } from "@/server/auth";
+import { can, type CurrentUser } from "@/server/auth";
+import { getCustomerForUser } from "@/server/customers";
+import { docScopeWhere } from "@/server/documents";
 import { tenantDb } from "@/server/db";
 import { countryName } from "@/lib/crm";
 
@@ -18,7 +20,11 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
   });
   if (!chat) return null;
   const visible = { hiddenAt: null };
-  const customerId = chat.customerId ?? null;
+  // 校验该会话关联客户是否在当前用户数据权限范围内（防止客户转移/入公海后侧栏仍泄露他人客户明细）
+  const customerAccess = chat.customerId ? await getCustomerForUser(user, chat.customerId) : null;
+  const customerId = customerAccess ? chat.customerId : null;
+  const visibleCustomer = customerAccess ? chat.customer : null;
+  const canViewQuotation = can(user, "quotation.view");
   const [messages, media, msgCount, starred, firstMsg, tasks, activities, quotations, files] = await Promise.all([
     db.waMessage.findMany({ where: { chatId: chat.id, ...visible }, orderBy: { timestamp: "desc" }, take: 300 }).then((r) => r.reverse()),
     db.waMessage.findMany({
@@ -44,9 +50,9 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
     customerId
       ? db.activity.findMany({ where: { customerId }, orderBy: { createdAt: "desc" }, take: 15, include: { user: { select: { name: true } } } })
       : Promise.resolve([]),
-    customerId
+    customerId && canViewQuotation
       ? db.quotation.findMany({
-          where: { customerId },
+          where: { AND: [await docScopeWhere(user), { customerId }] },
           orderBy: { createdAt: "desc" },
           take: 8,
           select: { id: true, no: true, total: true, currency: true, status: true, approval: true, quoteDate: true },
@@ -77,7 +83,7 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
       avatar: avatarSrc(chat.id, chat.avatarKey, chat.avatarAt),
       pinned: !!chat.pinnedAt,
       archived: chat.archived,
-      customer: chat.customer ? { id: chat.customer.id, name: chat.customer.name } : null,
+      customer: visibleCustomer ? { id: visibleCustomer.id, name: visibleCustomer.name } : null,
     },
     messages: messages.map((m) => {
       const qm = m.quotedId ? quotedMap.get(m.quotedId) : undefined;
@@ -101,16 +107,16 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
         name: chat.name,
         phone: chat.phone,
         avatar: avatarSrc(chat.id, chat.avatarKey, chat.avatarAt),
-        customer: chat.customer
+        customer: visibleCustomer
           ? {
-              id: chat.customer.id,
-              name: chat.customer.name,
-              status: chat.customer.status?.name ?? null,
-              country: chat.customer.country ? countryName(chat.customer.country) : null,
-              owner: chat.customer.owner?.name ?? null,
+              id: visibleCustomer.id,
+              name: visibleCustomer.name,
+              status: visibleCustomer.status?.name ?? null,
+              country: visibleCustomer.country ? countryName(visibleCustomer.country) : null,
+              owner: visibleCustomer.owner?.name ?? null,
             }
           : null,
-        contact: chat.contact,
+        contact: customerAccess ? chat.contact : null,
       },
       msgCount,
       firstAt: firstMsg?.timestamp.toISOString() ?? null,

@@ -58,10 +58,34 @@ function parseModelName(id: string): { family: string; date: string | null } {
   return { family: m[1], date: m[2] };
 }
 
-/** 比较日期后缀（数值大的排前面；位数不同按字符串降序） */
-function compareDateDesc(a: string, b: string): number {
-  if (a.length === b.length) return b.localeCompare(a);
-  return Number(b) - Number(a);
+/** 把 4 位 MMDD 映射到最接近当前时间的真实日期时间戳（跨年时 0115 晚于上年 1214） */
+function dateSuffixScore(s: string, now: Date): number {
+  if (s.length === 8) {
+    const t = Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)));
+    if (Number.isFinite(t)) return t;
+  }
+  if (s.length === 6) {
+    const t = Date.UTC(2000 + Number(s.slice(0, 2)), Number(s.slice(2, 4)) - 1, Number(s.slice(4, 6)));
+    if (Number.isFinite(t)) return t;
+  }
+  if (s.length === 4) {
+    const mm = Number(s.slice(0, 2));
+    const dd = Number(s.slice(2, 4));
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      const y = now.getUTCFullYear();
+      const candidate = Date.UTC(y, mm - 1, dd);
+      // 超过当前日期 45 天以上的 MMDD 视为上一年发布（例如 1 月看到 1214 是去年 12 月）
+      return candidate > now.getTime() + 45 * 86_400_000 ? Date.UTC(y - 1, mm - 1, dd) : candidate;
+    }
+  }
+  return Number(s) || 0;
+}
+
+/** 比较日期后缀（较新版本排前面，支持 4 位 MMDD 跨年比较） */
+function compareDateDesc(a: string, b: string, now = new Date()): number {
+  const diff = dateSuffixScore(b, now) - dateSuffixScore(a, now);
+  if (diff !== 0) return diff;
+  return b.localeCompare(a);
 }
 
 /** 去掉版本号做模糊系列匹配（兼容如 deepseek-v4.1-flash -> deepseek-v4.2-flash） */

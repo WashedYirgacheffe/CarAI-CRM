@@ -75,14 +75,23 @@ export async function saveQuotationAction(_p: ActionState, fd: FormData): Promis
   const tz = user.timezone;
   const quoteDate = parseLocalInput(d.quoteDate, tz);
   if (!quoteDate) return { ok: false, fieldErrors: { quoteDate: ["日期格式不正确"] } };
-  const validUntil = parseLocalInput(d.validUntil, tz);
+  // 纯日期有效期按企业时区当日 23:59:59 计，避免当天上午 9 点就误判为已过期
+  const validUntilRaw = d.validUntil?.trim();
+  const validUntil = validUntilRaw
+    ? parseLocalInput(/^\d{4}-\d{2}-\d{2}$/.test(validUntilRaw) ? `${validUntilRaw}T23:59` : validUntilRaw, tz)
+    : null;
   if (validUntil && validUntil < quoteDate) return { ok: false, fieldErrors: { validUntil: ["有效期不能早于报价日期"] } };
 
   const db = tenantDb(user.tenantId);
   const { items: rawItems, fees, subtotal, total } = buildDocMoney(d);
-  const items = await sanitizeProductIds(user.tenantId, rawItems);
+  if (fees.discount > subtotal) return { ok: false, fieldErrors: { discount: ["折扣不能大于商品小计"] } };
+  if (total < 0) return { ok: false, message: "报价单总金额不能为负数" };
+  const items = await sanitizeProductIds(user.tenantId, rawItems, { allowInactive: !!d.id });
   const rates = await getRates(user.tenantId);
-  const header = {
+  if (!rates[d.currency]) {
+    return { ok: false, message: `币种 ${d.currency} 尚未配置汇率，请先在「设置 → 单据设置」中维护汇率` };
+  }
+  const baseHeader = {
     title: d.title,
     buyerName: d.buyerName,
     buyerContact: d.buyerContact,
@@ -90,7 +99,6 @@ export async function saveQuotationAction(_p: ActionState, fd: FormData): Promis
     buyerPhone: d.buyerPhone,
     buyerAddress: d.buyerAddress,
     currency: d.currency,
-    exchangeRate: rates[d.currency] ?? 1,
     quoteDate,
     validUntil,
     tradeTerm: d.tradeTerm,
@@ -107,9 +115,11 @@ export async function saveQuotationAction(_p: ActionState, fd: FormData): Promis
   if (d.id) {
     const q = await editableQuotation(user, d.id);
     if (!q) return denied();
+    if (q.status === "CONVERTED") return denied("已转为订单的报价单不能再修改，如需重新报价请使用「复制重报」");
     const opportunityId = await checkOpportunity(user, q.customerId, d.opportunityId);
+    const exchangeRate = d.currency === q.currency ? q.exchangeRate : rates[d.currency];
     await prisma.$transaction([
-      prisma.quotation.updateMany({ where: { tenantId: user.tenantId, id: q.id }, data: { ...header, opportunityId } }),
+      prisma.quotation.updateMany({ where: { tenantId: user.tenantId, id: q.id }, data: { ...baseHeader, exchangeRate, opportunityId } }),
       prisma.quotationItem.deleteMany({ where: { quotationId: q.id } }),
       prisma.quotationItem.createMany({ data: items.map((it) => ({ ...it, quotationId: q.id })) }),
     ]);
@@ -139,7 +149,8 @@ export async function saveQuotationAction(_p: ActionState, fd: FormData): Promis
     prisma.$transaction(async (tx) => {
       const q = await tx.quotation.create({
         data: {
-          ...header,
+          ...baseHeader,
+          exchangeRate: rates[d.currency],
           no,
           tenantId: user.tenantId,
           customerId: d.customerId,
@@ -190,6 +201,11 @@ export async function setQuotationStatusAction(id: string, status: string): Prom
   if (!q) return denied();
   if (!z.enum(statusValues).safeParse(status).success) return denied("状态不正确");
   if (q.status === status) return { ok: true };
+  if (q.status === "CONVERTED") return denied("已转为订单的报价单不能手动修改状态");
+  if (status === "CONVERTED") return denied("请通过「转为订单」操作生成销售订单");
+  if ((q.approval === "PENDING" || q.approval === "REJECTED") && status !== "DRAFT" && status !== "REJECTED") {
+    return denied(q.approval === "PENDING" ? "报价单折扣还在审批中，通过后才能批准或发送" : "报价单折扣审批被驳回，请修改折扣后重新提交审批");
+  }
   await tenantDb(user.tenantId).quotation.updateMany({
     where: { id },
     data: { status: status as (typeof QUOTATION_STATUSES)[number]["value"] },
@@ -298,6 +314,7 @@ export async function deleteQuotationAction(id: string): Promise<ActionState> {
   const db = tenantDb(user.tenantId);
   const q = await db.quotation.findFirst({ where: { id } });
   if (!q || !(await docInScope(user, q.ownerId))) return denied();
+  if (q.status === "CONVERTED") return denied("已转为订单的报价单不可删除，避免单据溯源断裂");
   await db.quotation.deleteMany({ where: { id } });
   await clearDocApproval(user.tenantId, "quotation", id);
   await audit(user, { action: "delete", entity: "quotation", entityId: id, entityName: q.no, summary: `删除了报价单 ${q.no}（${formatAmount(Number(q.total), q.currency)}）` });

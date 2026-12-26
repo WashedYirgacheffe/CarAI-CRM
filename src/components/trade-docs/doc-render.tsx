@@ -1,7 +1,7 @@
 // AI 单据工作台：10 套外贸单据 1:1 精修 A4 版式（逐一对照「外贸样板」真实公司文件排版）。
 // 只读数据、不含状态，预览和打印页共用。缺的必填项在屏幕上显示成黄色占位，打印时自动隐去。
 
-import { amountInWords, formatAmount, formatMoneySymbol, formatPrice, formatQty } from "@/lib/docs";
+import { amountInWords, currencySymbol, formatAmount, formatMoneySymbol, formatPrice, formatQty } from "@/lib/docs";
 import {
   type DocData,
   type DocItem,
@@ -30,7 +30,7 @@ const FONT_SANS = { fontFamily: 'Arial, "Helvetica Neue", Helvetica, "PingFang S
 
 function Blank({ label }: { label: string }) {
   return (
-    <span className="rounded-[2px] bg-amber-100 px-1 text-[0.92em] font-normal text-amber-700 normal-case print:bg-transparent print:text-transparent">
+    <span className="rounded-[2px] bg-amber-100 px-1 text-[0.92em] font-normal text-amber-700 normal-case print:hidden">
       [{label}]
     </span>
   );
@@ -318,7 +318,7 @@ function ProformaInvoice({ d }: { d: DocData }) {
                 {hasNum(it.qty) ? formatQty(parseNum(it.qty)) : <Blank label="数量" />}
               </td>
               <td data-fk={`item:${i}:unitPrice`} className="border border-neutral-800 px-1.5 py-1.5 text-right align-middle tabular-nums whitespace-nowrap">
-                {hasNum(it.unitPrice) ? formatMoneySymbol(parseNum(it.unitPrice), currency) : <Blank label="单价" />}
+                {hasNum(it.unitPrice) ? `${currencySymbol(currency)}${formatPrice(parseNum(it.unitPrice))}` : <Blank label="单价" />}
               </td>
               <td className="border border-neutral-800 px-1.5 py-1.5 text-right align-middle tabular-nums whitespace-nowrap">
                 {formatMoneySymbol(lineAmount(it), currency)}

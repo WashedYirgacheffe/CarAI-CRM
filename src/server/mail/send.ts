@@ -5,7 +5,7 @@ import { prisma } from "@/server/db";
 import { archiveMail } from "@/server/mail/archive";
 import { configOf, friendlyError, imapClient, smtpAutoSavesSent, smtpTransport } from "@/server/mail/client";
 import { makeSnippet, saveAttachment, textToHtml, type MailAddress, type MailAttachmentMeta } from "@/server/mail/store";
-import { decorateHtml, newTrackId } from "@/server/mail/track";
+import { appUrl, decorateHtml, newTrackId } from "@/server/mail/track";
 
 export type OutgoingMail = {
   accountId: string;
@@ -35,6 +35,14 @@ export async function sendMail(m: OutgoingMail): Promise<{ ok: true; id: string 
   const plainHtml = textToHtml(body);
   const html = trackId ? decorateHtml(plainHtml, trackId, { unsubscribe: !!m.enrollmentId }) : plainHtml;
 
+  const unsubHeaders =
+    m.enrollmentId && trackId
+      ? {
+          "List-Unsubscribe": `<${appUrl()}/api/t/u/${trackId}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+      : undefined;
+
   const composer = new MailComposer({
     from: { name: fromName, address: account.email },
     to: m.to.map((a) => ({ name: a.name ?? "", address: a.address })),
@@ -46,6 +54,7 @@ export async function sendMail(m: OutgoingMail): Promise<{ ok: true; id: string 
     messageId,
     inReplyTo: m.inReplyTo ?? undefined,
     references: m.references?.length ? m.references : undefined,
+    headers: unsubHeaders,
     attachments: m.files.map((f) => ({ filename: f.filename, content: f.content, contentType: f.contentType })),
   });
   const raw = await composer.compile().build();
@@ -66,7 +75,7 @@ export async function sendMail(m: OutgoingMail): Promise<{ ok: true; id: string 
     try {
       await client.connect();
       const boxes = await client.list();
-      const sent = boxes.find((b) => b.specialUse === "\\Sent") ?? boxes.find((b) => /^(sent|sent items|sent messages|已发送)$/i.test(b.name));
+      const sent = boxes.find((b) => b.specialUse === "\\Sent") ?? boxes.find((b) => /^(sent|sent items|sent messages|已发送|已发送邮件)$/i.test(b.name));
       if (sent) await client.append(sent.path, raw, ["\\Seen"]);
       await client.logout();
     } catch {
@@ -90,6 +99,7 @@ export async function sendMail(m: OutgoingMail): Promise<{ ok: true; id: string 
     cc: m.cc,
     subject: m.subject,
     snippet,
+    body: m.text,
     date,
   });
   const row = await prisma.mailMessage.create({
