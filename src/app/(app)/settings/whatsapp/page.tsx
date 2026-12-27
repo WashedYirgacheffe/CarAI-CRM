@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import QRCode from "qrcode";
-import { Bot } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { PageHeader } from "@/components/page-header";
 import { can, requirePermission } from "@/server/auth";
 import { prisma } from "@/server/db";
@@ -16,7 +14,7 @@ export default async function Page() {
   const user = await requirePermission("whatsapp.use");
   const [a, ap] = await Promise.all([
     prisma.waAccount.findUnique({ where: { userId: user.id } }),
-    prisma.waAutopilotConfig.findUnique({ where: { userId: user.id }, select: { enabled: true, learnedSampleCount: true } }),
+    prisma.waAutopilotConfig.findUnique({ where: { userId: user.id }, select: { enabled: true } }),
   ]);
   const qr = a?.status === "CONNECTING" && a.qr ? await QRCode.toDataURL(a.qr, { margin: 1, width: 264 }) : null;
   return (
@@ -43,32 +41,22 @@ export default async function Page() {
         />
 
         {can(user, "ai.use") && (
-          <Card className="max-w-2xl">
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-5">
-              <div className="flex items-start gap-3">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <Bot className="size-5" />
-                </span>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <p className="font-medium">WhatsApp AI 全自动托管</p>
-                    <Badge
-                      variant="outline"
-                      className={ap?.enabled ? "border-emerald-200 bg-emerald-50 text-emerald-700" : ""}
-                    >
-                      {ap?.enabled ? "托管运行中" : "未开启"}
-                    </Badge>
-                  </div>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    学习你的真实聊天口吻（自动过滤系统与 AI 消息），自动查库回复、建待办写跟进并定时推送日报。
-                  </p>
-                </div>
+          <section className="flex max-w-2xl flex-wrap items-center justify-between gap-4 surface px-6 py-4">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <p className="text-sm font-medium">WhatsApp AI 托管</p>
+                {ap?.enabled && (
+                  <Badge variant="outline" className="border-transparent bg-ok-soft text-ok">
+                    运行中
+                  </Badge>
+                )}
               </div>
-              <Button asChild size="sm" variant="outline">
-                <Link href="/settings/whatsapp-autopilot">进入托管设置</Link>
-              </Button>
-            </CardContent>
-          </Card>
+              <p className="text-xs text-muted-foreground">学习真实聊天口吻，自动查库回复、建待办写跟进并定时总结。</p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <Link href="/settings/whatsapp-autopilot">托管设置</Link>
+            </Button>
+          </section>
         )}
       </div>
     </>

@@ -128,7 +128,7 @@ export async function toggleAutopilotEnabledAction(enabled: boolean): Promise<Ac
       return denied("请先在页面底部完整阅读并勾选确认《AI 全自动托管责任声明书》，方可开启全自动托管");
     }
     if (!aiConfigured()) {
-      return denied("服务器尚未配置 AI 服务（AI_API_KEY），暂时无法开启全自动托管");
+      return denied("服务器尚未配置 AI 服务，暂时无法开启全自动托管");
     }
   }
 

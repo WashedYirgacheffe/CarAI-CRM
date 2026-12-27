@@ -24,7 +24,7 @@ export async function learnAutopilotVoice(
   opts: { recordRun?: boolean } = {},
 ): Promise<{ ok: true; profile: LearnedVoiceProfile } | { ok: false; error: string }> {
   const started = Date.now();
-  if (!aiConfigured()) return { ok: false, error: "尚未配置 AI 服务（AI_API_KEY），无法执行口吻学习" };
+  if (!aiConfigured()) return { ok: false, error: "服务器尚未配置 AI 服务，暂时无法学习口吻" };
 
   const config = await prisma.waAutopilotConfig.findUnique({
     where: { id: configId },

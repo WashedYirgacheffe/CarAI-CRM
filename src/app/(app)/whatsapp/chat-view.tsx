@@ -716,12 +716,12 @@ export function ChatView({
         </header>
 
         {canAi && chat.autopilotEnabled && (chat.autopilotMode === "off" || chat.autopilotPaused) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-4 py-1.5 text-xs text-amber-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-warn-soft/70 px-4 py-1.5 text-xs text-warn">
             <span className="inline-flex items-center gap-1.5">
               <Bot className="size-3.5 shrink-0" />
               {chat.autopilotMode === "off"
-                ? "此会话已手动关闭 AI 全自动托管"
-                : "你刚手动回复过，AI 托管已自动进入人工介入暂停保护期"}
+                ? "此会话已关闭 AI 全自动托管"
+                : "你刚手动回复过，AI 托管已进入人工介入暂停保护期"}
             </span>
             <button
               type="button"
@@ -730,7 +730,7 @@ export function ChatView({
                   chat.autopilotMode === "off" ? setChatAutopilotAction(chat.id, "inherit") : resumeChatAutopilotAction(chat.id),
                 )
               }
-              className="font-medium text-amber-950 underline-offset-2 hover:underline"
+              className="font-medium underline-offset-2 hover:underline"
             >
               立即恢复托管
             </button>
