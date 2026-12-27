@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { EmptyState } from "@/components/crm/empty-state";
-import { Archive, ChevronLeft, LoaderCircle, MessageCircle, Search, Smartphone } from "@/components/icons";
+import { Archive, Bot, ChevronLeft, LoaderCircle, MessageCircle, Search, Smartphone } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { WaAvatar } from "@/components/crm/wa-avatar";
 import { can, requirePermission } from "@/server/auth";
@@ -52,7 +52,7 @@ export default async function WhatsappPage({ searchParams }: PageProps<"/whatsap
   const chatId = s("chat");
   const contains = { contains: q, mode: "insensitive" as const };
   const base = { accountId: account.id, lastMessageAt: { not: null } };
-  const [chats, view, unreadChats, archivedCount] = await Promise.all([
+  const [chats, view, unreadChats, archivedCount, autopilotCfg] = await Promise.all([
     db.waChat.findMany({
       where: {
         ...base,
@@ -67,6 +67,7 @@ export default async function WhatsappPage({ searchParams }: PageProps<"/whatsap
     chatId ? loadChatView(user, account.id, chatId) : null,
     db.waChat.count({ where: { ...base, archived: false, unread: { gt: 0 } } }),
     db.waChat.count({ where: { ...base, archived: true } }),
+    prisma.waAutopilotConfig.findUnique({ where: { accountId: account.id }, select: { enabled: true } }),
   ]);
   const chat = view?.chat ?? null;
 
@@ -119,6 +120,22 @@ export default async function WhatsappPage({ searchParams }: PageProps<"/whatsap
               {connected ? `+${account.phone} · 已连接` : account.enabled ? "连接中…" : "未连接"}
             </p>
           </div>
+          {canAi && (
+            <Button
+              asChild
+              size="xs"
+              variant="outline"
+              className={cn(
+                autopilotCfg?.enabled && "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800",
+              )}
+              title="管理 WhatsApp AI 全自动托管设置与接待历史"
+            >
+              <Link href="/settings/whatsapp-autopilot">
+                <Bot className="size-3.5" />
+                {autopilotCfg?.enabled ? "AI 托管中" : "AI 托管"}
+              </Link>
+            </Button>
+          )}
           {!connected && (
             <Button asChild size="xs" variant="outline">
               <Link href="/settings/whatsapp">去连接</Link>
@@ -226,6 +243,7 @@ export default async function WhatsappPage({ searchParams }: PageProps<"/whatsap
                 unread: c.unread,
                 pinned: !!c.pinnedAt,
                 archived: c.archived,
+                autopilotMode: c.autopilotMode,
                 customer: c.customer,
               }}
             />

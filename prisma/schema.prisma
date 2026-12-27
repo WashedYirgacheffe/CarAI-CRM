@@ -128,8 +128,11 @@ model Tenant {
   tradeDocs         TradeDoc[]
   tradeDocTemplates TradeDocTemplate[]
   apiTokens         ApiToken[]
-  notifications     Notification[]
-  pushSubscriptions PushSubscription[]
+  notifications         Notification[]
+  pushSubscriptions     PushSubscription[]
+  waAutopilotConfigs    WaAutopilotConfig[]
+  waAutopilotRuns       WaAutopilotRun[]
+  waAutopilotDigests    WaAutopilotDigest[]
 }
 
 enum UserStatus {
@@ -192,6 +195,9 @@ model User {
   apiTokens          ApiToken[]
   notifications      Notification[]
   pushSubscriptions  PushSubscription[]
+  waAutopilotConfig  WaAutopilotConfig?
+  waAutopilotRuns    WaAutopilotRun[]
+  waAutopilotDigests WaAutopilotDigest[]
 
   @@index([tenantId])
 }
@@ -391,8 +397,9 @@ model Customer {
   socials       CustomerSocial[]
   socialPosts   SocialPost[]
   socialThreads SocialThread[]
-  files         CrmFile[]
-  shipments     Shipment[]
+  files           CrmFile[]
+  shipments       Shipment[]
+  waAutopilotRuns WaAutopilotRun[]
 
   @@unique([tenantId, nameKey])
   @@index([tenantId, ownerId])
@@ -1125,43 +1132,52 @@ model WaAccount {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  tenant   Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  user     User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  chats    WaChat[]
-  messages WaMessage[]
+  tenant          Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chats           WaChat[]
+  messages        WaMessage[]
+  autopilotConfig WaAutopilotConfig?
+  autopilotRuns   WaAutopilotRun[]
 
   @@unique([userId])
 }
 
 /// 会话（单聊）。phone 用于匹配联系人的 WhatsApp / 电话。
 model WaChat {
-  id            String    @id @default(cuid())
-  tenantId      String
-  accountId     String
-  jid           String
-  phone         String?
-  name          String?
-  customerId    String?
-  contactId     String?
-  lastMessageAt DateTime?
-  lastText      String?
-  unread        Int       @default(0)
+  id                   String    @id @default(cuid())
+  tenantId             String
+  accountId            String
+  jid                  String
+  phone                String?
+  name                 String?
+  customerId           String?
+  contactId            String?
+  lastMessageAt        DateTime?
+  lastText             String?
+  unread               Int       @default(0)
   /// 最后一条消息是不是我发的（列表里显示对勾）
-  lastFromMe    Boolean   @default(false)
+  lastFromMe           Boolean   @default(false)
   /// 头像（存储 key）；avatarAt 为上次拉取时间，没头像时 key 为空但 avatarAt 有值
-  avatarKey     String?
-  avatarAt      DateTime?
+  avatarKey            String?
+  avatarAt             DateTime?
   /// 置顶时间（为空表示没置顶），置顶的按置顶时间倒序排在最前
-  pinnedAt      DateTime?
+  pinnedAt             DateTime?
   /// 归档后不出现在主列表，在「已归档」里查看
-  archived      Boolean   @default(false)
-  createdAt     DateTime  @default(now())
+  archived             Boolean   @default(false)
+  /// AI 全自动托管单会话覆盖模式：inherit = 跟随托管范围规则 / on = 强制托管 / off = 强制排除
+  autopilotMode        String    @default("inherit")
+  /// 人工介入暂停托管截止时间（业务员手动回复后自动暂停一段时间，防止 AI 抢话）
+  autopilotPausedUntil DateTime?
+  /// 上次 AI 全托管自动回复的时间
+  autopilotLastReplyAt DateTime?
+  createdAt            DateTime  @default(now())
 
-  tenant   Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  account  WaAccount   @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  customer Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  contact  Contact?    @relation(fields: [contactId], references: [id], onDelete: SetNull)
-  messages WaMessage[]
+  tenant        Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account       WaAccount        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  customer      Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  contact       Contact?         @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  messages      WaMessage[]
+  autopilotRuns WaAutopilotRun[]
 
   @@unique([accountId, jid])
   @@index([tenantId, customerId])
@@ -1176,34 +1192,38 @@ enum WaMsgStatus {
 }
 
 model WaMessage {
-  id          String      @id @default(cuid())
-  tenantId    String
-  accountId   String
-  chatId      String
+  id             String      @id @default(cuid())
+  tenantId       String
+  accountId      String
+  chatId         String
   /// WhatsApp 消息 id，去重用；待发送的为空
-  waId        String?
-  fromMe      Boolean
+  waId           String?
+  fromMe         Boolean
   /// text / image / video / audio / document / sticker / other
-  type        String      @default("text")
-  body        String      @default("")
+  type           String      @default("text")
+  body           String      @default("")
   /// 图片 / 视频 / 语音 / 文件：存储 key（<tenantId>/wa/<id>.<ext>），没下载到为空
-  mediaKey    String?
-  mediaMime   String?
-  mediaName   String?
-  mediaSize   Int?
-  status      WaMsgStatus
-  error       String?
-  sentById    String?
+  mediaKey       String?
+  mediaMime      String?
+  mediaName      String?
+  mediaSize      Int?
+  status         WaMsgStatus
+  error          String?
+  sentById       String?
+  /// 发出消息来源：manual（手机端真实手发）/ crm_manual（CRM 手打发送）/ system（产品、报价、表单等快捷模板）/ ai_assistant（AI 助手代发）/ autopilot（AI 全自动托管发出）
+  sendSource     String      @default("manual")
+  /// 若由 AI 全自动托管发出，关联对应的接待审计记录 ID
+  autopilotRunId String?
   /// 回复的是哪条消息（本表 id）
-  quotedId    String?
+  quotedId       String?
   /// 星标消息
-  starred     Boolean     @default(false)
+  starred        Boolean     @default(false)
   /// 「为我删除」：只在本系统里隐藏，不影响手机和对方
-  hiddenAt    DateTime?
+  hiddenAt       DateTime?
   /// 译成中文的内容（对方发来的外文消息自动翻译）
-  translation String?
-  timestamp   DateTime
-  createdAt   DateTime    @default(now())
+  translation    String?
+  timestamp      DateTime
+  createdAt      DateTime    @default(now())
 
   tenant  Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   account WaAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
@@ -1212,6 +1232,174 @@ model WaMessage {
   @@unique([accountId, waId])
   @@index([chatId, timestamp])
   @@index([accountId, status])
+  @@index([accountId, fromMe, sendSource, timestamp])
+}
+
+// ───────────────────────── WhatsApp AI 全自动托管 ─────────────────────────
+
+/// 业务员个人 WhatsApp AI 全自动托管配置（1 对 1 绑定 WaAccount）
+model WaAutopilotConfig {
+  id                     String    @id @default(cuid())
+  tenantId               String
+  userId                 String    @unique
+  accountId              String    @unique
+  /// 总开关：必须先阅读并签署责任声明书（disclaimerAcceptedAt 非空且版本匹配）才可开启
+  enabled                Boolean   @default(false)
+  /// 用户签署《AI 全自动托管责任声明书》的时间与版本
+  disclaimerAcceptedAt   DateTime?
+  disclaimerVersion      String?
+  disclaimerIp           String?
+  // ── 1. AI 基础与自动化策略 ──
+  /// 收到客户消息后聚合等待秒数（避免客户连续发多条短消息时反复抢答）
+  replyDelaySec          Int       @default(25)
+  /// 人工回复后自动暂停托管分钟数（0 = 不暂停）
+  humanTakeoverPauseMin  Int       @default(60)
+  /// 单个客户每天 AI 最多自动回复条数
+  maxDailyRepliesPerChat Int       @default(20)
+  /// 仅在指定时段内自动回复（关闭则 7×24 小时全天候）
+  activeHoursEnabled     Boolean   @default(false)
+  activeHoursStart       String    @default("09:00")
+  activeHoursEnd         String    @default("22:00")
+  /// 识别到任务/待确认事项时自动创建待办与提醒
+  autoCreateTodo         Boolean   @default(true)
+  /// 静默后自动判断并撰写客户跟进记录、补充跟进待办
+  autoWriteFollowUp      Boolean   @default(true)
+  /// 会话静默多少分钟后触发一次自动跟进撰写与待办检查
+  followUpQuietMin       Int       @default(30)
+  /// 每日定时主动推送托管聊天总结
+  dailyDigestEnabled     Boolean   @default(true)
+  /// 每日主动推送总结时间（企业时区 HH:mm）
+  dailyDigestTime        String    @default("18:30")
+  /// 最近一次已完成每日总结推送的本地日期 YYYY-MM-DD
+  dailyDigestLastDate    String?
+  /// 用户补充给 AI 的额外红线/个性化规则
+  customSystemPrompt     String?
+  // ── 实验室进阶功能：无需人工确认直接由 AI 主动推送单据/产品/文件 ──
+  labAutoPushEnabled     Boolean   @default(false)
+  labRiskAcceptedAt      DateTime?
+  labPushProducts        Boolean   @default(false)
+  labPushProductPrice    Boolean   @default(false)
+  labPushQuotations      Boolean   @default(false)
+  labPushForms           Boolean   @default(false)
+  labPushFiles           Boolean   @default(false)
+  labAllowedFileCategories String[] @default(["QUOTE", "CERT", "PHOTO"])
+  // ── 2. 托管范围设置 ──
+  /// linked_customers（仅已关联客户）/ customer_filter（按客户条件）/ selected_chats（仅指定会话）/ all（全部单聊）
+  scopeMode              String    @default("linked_customers")
+  /// 在 linked_customers / customer_filter 模式下是否额外接管未关联客户的陌生新询盘
+  includeUnlinked        Boolean   @default(false)
+  scopeGrades            String[]  @default([])
+  scopeStatusIds         String[]  @default([])
+  scopeTags              String[]  @default([])
+  allowChatIds           String[]  @default([])
+  blockChatIds           String[]  @default([])
+  blockPhones            String[]  @default([])
+  // ── 3. 口吻学习与风格设置 ──
+  /// learned（模仿我的真实口吻）/ hybrid（学习口吻 + 手动微调）/ preset（使用预设口吻）
+  toneMode               String    @default("learned")
+  /// friendly_pro / concise_direct / warm_casual / formal_business
+  tonePreset             String    @default("friendly_pro")
+  toneCustomRules        String?
+  toneForbiddenWords     String[]  @default([])
+  /// 学习样本是否包含我在 CRM 手打发出的消息（始终强制过滤系统发送与 AI 发送）
+  learnIncludeCrmManual  Boolean   @default(true)
+  /// 是否每日自动增量刷新真实口吻画像
+  learnAutoRefresh       Boolean   @default(true)
+  /// AI 学习出的真实口吻画像、过滤统计与脱敏对照样本（JSON）
+  learnedStyle           Json?
+  learnedAt              DateTime?
+  learnedSampleCount     Int       @default(0)
+  filteredOutCount       Int       @default(0)
+  // ── 4. 客户接待流程设置 ──
+  /// 结构化接待流程阶段数组（JSON）
+  receptionFlow          Json?
+  /// 命中即升级提醒人工处理的关键词
+  escalationKeywords     String[]  @default(["complaint", "refund", "cancel", "urgent", "manager", "bank account", "投诉", "退款", "换账号"])
+  /// 遇到数据库没有的信息时的处理策略：acknowledge_and_todo / ask_clarification / silent_notify
+  unknownInfoPolicy      String    @default("acknowledge_and_todo")
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  tenant  Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user    User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account WaAccount           @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  runs    WaAutopilotRun[]
+  digests WaAutopilotDigest[]
+
+  @@index([tenantId, enabled])
+}
+
+/// AI 全自动托管接待历史与审计记录（完整留痕：判断理由、沟通回复、数据库读取记录、执行操作记录）
+model WaAutopilotRun {
+  id               String   @id @default(cuid())
+  tenantId         String
+  configId         String
+  accountId        String
+  userId           String
+  chatId           String?
+  customerId       String?
+  /// reply（自动接待回复）/ followup（静默期自动跟进与待办）/ digest（每日总结）/ learn（真实口吻学习）
+  kind             String
+  /// replied / escalated / skipped / blocked / done / failed
+  status           String
+  triggerMsgIds    String[] @default([])
+  triggerSnippet   String?
+  customerIntent   String?
+  receptionStage   String?
+  confidence       Int?
+  reasoning        String?
+  escalated        Boolean  @default(false)
+  escalationReason String?
+  replyText        String?
+  replyMessageIds  String[] @default([])
+  /// AI 本次读取了哪些数据库记录：[{ source, label, count, summary, ids? }]
+  dataReads        Json     @default("[]")
+  /// AI 本次执行了哪些操作：[{ type, label, detail?, link?, targetId?, lab? }]
+  actionsTaken     Json     @default("[]")
+  durationMs       Int?
+  error            String?
+  createdAt        DateTime @default(now())
+
+  tenant   Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  config   WaAutopilotConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+  account  WaAccount         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chat     WaChat?           @relation(fields: [chatId], references: [id], onDelete: SetNull)
+  customer Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, userId, createdAt])
+  @@index([configId, kind, createdAt])
+  @@index([chatId, kind, createdAt])
+}
+
+/// 每日定时主动推送的托管聊天总结历史
+model WaAutopilotDigest {
+  id             String   @id @default(cuid())
+  tenantId       String
+  configId       String
+  userId         String
+  /// 企业时区本地日期 YYYY-MM-DD
+  dateKey        String
+  periodStart    DateTime
+  periodEnd      DateTime
+  chatCount      Int      @default(0)
+  replyCount     Int      @default(0)
+  todoCount      Int      @default(0)
+  followupCount  Int      @default(0)
+  escalatedCount Int      @default(0)
+  labPushCount   Int      @default(0)
+  summary        String
+  /// 逐客户总结：[{ chatId, chatName, customerId?, customerName?, messageCount, aiReplyCount, intent, highlight, nextStep, escalated, labPushes }]
+  chatSummaries  Json     @default("[]")
+  notificationId String?
+  createdAt      DateTime @default(now())
+
+  tenant Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  config WaAutopilotConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+  user   User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([configId, dateKey])
+  @@index([tenantId, userId, createdAt])
 }
 
 // ───────────────────────── 个人微信（桌面端本地只读同步 + 半自动一键上屏） ─────────────────────────

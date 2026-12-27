@@ -177,6 +177,8 @@ const SYSTEM_KINDS: (ReminderKind & { group: string; color: string })[] = [
   { key: "sequence_activated", label: "客户激活", title: "已有客户激活，请尽快人工跟进", when: "h1", group: "营销", color: "emerald" },
   { key: "payment_overdue", label: "逾期催款", title: "收款计划逾期，跟进客户付款", when: "tomorrow", group: "付款", color: "rose" },
   { key: "approval", label: "审批结果", title: "查看审批结果", when: "h1", group: "审批", color: "rose" },
+  { key: "autopilot_escalation", label: "AI 托管转人工", title: "WhatsApp AI 托管请求人工介入", when: "h1", group: "AI 托管", color: "rose" },
+  { key: "autopilot_todo", label: "AI 托管待办", title: "WhatsApp AI 托管自动提取的待办事项", when: "h2", group: "AI 托管", color: "violet" },
 ];
 
 export const REMINDER_KINDS: Record<string, ReminderKind & { group: string; color: string }> = Object.fromEntries([

@@ -134,6 +134,7 @@ export const SETTINGS_NAV: { group: string; items: NavLeaf[] }[] = [
       { title: "AI 记忆", href: "/settings/memory", permission: "ai.use" },
       { title: "邮箱绑定", href: "/settings/mailboxes", permission: "mail.use" },
       { title: "WhatsApp 绑定", href: "/settings/whatsapp", permission: "whatsapp.use" },
+      { title: "WhatsApp AI 托管", href: "/settings/whatsapp-autopilot", permission: "whatsapp.use" },
     ],
   },
 ];

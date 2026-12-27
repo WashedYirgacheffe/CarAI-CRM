@@ -10,6 +10,7 @@ import {
   Archive,
   ArchiveRestore,
   BellPlus,
+  Bot,
   Building2,
   Check,
   ChevronDown,
@@ -72,9 +73,11 @@ import {
   logMessageFollowUpAction,
   markChatReadAction,
   messageOpAction,
+  resumeChatAutopilotAction,
   retryWaMessageAction,
   sendWaMediaAction,
   sendWaMessageAction,
+  setChatAutopilotAction,
   startChatAction,
   translateWaAction,
   translateWaOutAction,
@@ -96,6 +99,8 @@ export type Msg = {
   media: WaMediaInfo;
   status: "QUEUED" | "SENT" | "FAILED" | "RECEIVED";
   error: string | null;
+  sendSource?: string;
+  autopilotRunId?: string | null;
   timestamp: string;
   starred: boolean;
   /** 对方消息的中文译文：null 还没翻，"" 不用翻 */
@@ -175,6 +180,9 @@ type ChatInfo = {
   avatar: string | null;
   pinned: boolean;
   archived: boolean;
+  autopilotEnabled?: boolean;
+  autopilotMode?: string;
+  autopilotPaused?: boolean;
   customer: { id: string; name: string } | null;
 };
 
@@ -461,6 +469,25 @@ export function ChatView({
     },
     "sep",
     {
+      label: chat.autopilotMode === "on" ? "取消强制 AI 托管（跟随全局）" : "强制开启此会话 AI 托管",
+      icon: Bot,
+      hidden: !canAi,
+      onSelect: () => void runAction(setChatAutopilotAction(chat.id, chat.autopilotMode === "on" ? "inherit" : "on")),
+    },
+    {
+      label: chat.autopilotMode === "off" ? "解除此会话 AI 托管排除" : "此会话关闭 AI 托管",
+      icon: Bot,
+      hidden: !canAi,
+      onSelect: () => void runAction(setChatAutopilotAction(chat.id, chat.autopilotMode === "off" ? "inherit" : "off")),
+    },
+    {
+      label: "AI 全自动托管设置与接待历史",
+      icon: ExternalLink,
+      hidden: !canAi,
+      onSelect: () => router.push("/settings/whatsapp-autopilot"),
+    },
+    "sep",
+    {
       label: "在 WhatsApp 打开",
       icon: ExternalLink,
       hidden: !chat.phone,
@@ -533,7 +560,18 @@ export function ChatView({
           <LoaderCircle className="size-3 animate-spin" /> 正在翻译…
         </span>
       )}
-      <span className={cn("float-right ml-2.5 inline-flex translate-y-1 items-center gap-0.5 text-[11px] text-[#667781] tabular-nums", !caption && "mt-1")}>
+      <span className={cn("float-right ml-2.5 inline-flex translate-y-1 items-center gap-1 text-[11px] text-[#667781] tabular-nums", !caption && "mt-1")}>
+        {m.fromMe && m.sendSource === "autopilot" && (
+          <Link
+            href={m.autopilotRunId ? `/settings/whatsapp-autopilot?tab=history&run=${m.autopilotRunId}` : "/settings/whatsapp-autopilot?tab=history"}
+            onClick={(e) => e.stopPropagation()}
+            title="由 AI 全自动托管发送，点击查看本次判断与数据读取记录"
+            className="inline-flex items-center gap-0.5 rounded bg-emerald-700/12 px-1 py-0.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-700/20"
+          >
+            <Bot className="size-2.5" />
+            AI托管
+          </Link>
+        )}
         {m.starred && <Star className="size-3 fill-current" aria-label="星标" />}
         {waClock(m.timestamp, tz)}
         {m.fromMe && m.status === "QUEUED" && <Clock className="size-3" aria-label="发送中" />}
@@ -676,6 +714,28 @@ export function ChatView({
             }
           />
         </header>
+
+        {canAi && chat.autopilotEnabled && (chat.autopilotMode === "off" || chat.autopilotPaused) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-4 py-1.5 text-xs text-amber-900">
+            <span className="inline-flex items-center gap-1.5">
+              <Bot className="size-3.5 shrink-0" />
+              {chat.autopilotMode === "off"
+                ? "此会话已手动关闭 AI 全自动托管"
+                : "你刚手动回复过，AI 托管已自动进入人工介入暂停保护期"}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                void runAction(
+                  chat.autopilotMode === "off" ? setChatAutopilotAction(chat.id, "inherit") : resumeChatAutopilotAction(chat.id),
+                )
+              }
+              className="font-medium text-amber-950 underline-offset-2 hover:underline"
+            >
+              立即恢复托管
+            </button>
+          </div>
+        )}
 
         <div
           ref={scroller}
