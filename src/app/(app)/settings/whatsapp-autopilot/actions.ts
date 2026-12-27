@@ -178,7 +178,7 @@ export async function saveAutopilotAiSettingsAction(input: SaveAiSettingsInput):
   if ("error" in ctx) return denied(ctx.error);
   const existing = await prisma.waAutopilotConfig.findUnique({
     where: { id: ctx.configId },
-    select: { labRiskAcceptedAt: true },
+    select: { labRiskAcceptedAt: true, labAutoPushEnabled: true },
   });
 
   if (input.labAutoPushEnabled && !input.labRiskAccepted && !existing?.labRiskAcceptedAt) {
@@ -214,13 +214,16 @@ export async function saveAutopilotAiSettingsAction(input: SaveAiSettingsInput):
     },
   });
 
-  await audit(ctx.user, {
-    action: "update",
-    entity: "settings",
-    entityId: ctx.configId,
-    entityName: "WhatsApp AI 全自动托管",
-    summary: `更新了 AI 全托管策略${labEnabled ? "（已启用实验室主动推送）" : ""}`,
-  });
+  // 仅在实验室高风险总开关发生状态切换时写入操作日志，避免自动保存刷屏审计日志
+  if (Boolean(existing?.labAutoPushEnabled) !== labEnabled) {
+    await audit(ctx.user, {
+      action: "update",
+      entity: "settings",
+      entityId: ctx.configId,
+      entityName: "WhatsApp AI 全自动托管",
+      summary: labEnabled ? "开启了实验室免确认主动推送功能" : "关闭了实验室免确认主动推送功能",
+    });
+  }
   revalidateAll();
   return { ok: true, message: "AI 托管设置已保存" };
 }
