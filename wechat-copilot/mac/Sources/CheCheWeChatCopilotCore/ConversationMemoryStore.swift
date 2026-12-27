@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-// MARK: - 长期持久化会话模型（支持群聊跨屏、跨天、重启后完整上下文延续）
+// MARK: - 长期持久化会话模型（严格保序 + 全局去重 + 边缘残片升级）
 
 public struct StoredChatMessage: Identifiable, Codable, Equatable, Sendable {
     public let id: String
@@ -57,18 +57,24 @@ public struct StoredConversation: Identifiable, Codable, Equatable, Sendable {
 
 public struct MemoryMergeResult: Equatable, Sendable {
     public let conversation: StoredConversation
+    /// 真正新增在尾部的新消息数
     public let addedCount: Int
+    /// 向上翻页补录到头部/中间的历史消息数
     public let prependedCount: Int
     public let visibleCount: Int
+    /// 是否处于未锚定的大幅跳跃浏览（避免把跳跃到的老消息错追加到最新末尾）
+    public let skippedUnanchoredScroll: Bool
 }
 
-/// 本地持久化长上下文存储与跨屏重叠拼接引擎：
-/// - 将每个群聊/单聊的 OCR 上下文按会话持久保存在 ~/Library/Application Support/CheCheWeChatCopilot/conversations/
-/// - 向上翻历史记录时自动向前拼接（Prepend），收到新消息下滑时自动向后去重拼接（Append）
-/// - 容忍轻微 OCR 字符抖动（Dice 相似度 ≥ 0.85 或子串补全），优先保留更完整的气泡与群发言人昵称
-/// - 单会话最高保存 500 条原文 + AI 滚动更新的长期记忆摘要（rollingSummary）
+/// 本地持久化长上下文存储与 LCS 单调锚点序列对齐引擎：
+/// 1) 严格按时间顺序维护消息时间线，绝不把向上翻看的历史消息错追加到末尾
+/// 2) 即使屏幕中间某一条 OCR 略微抖动或被拆合，仍能通过多锚点 LCS 精准对齐整屏位置
+/// 3) 自动吸收边缘半截气泡（升级为完整版），全局去重，来回滚动 100 次 10 条对话仍是精准 10 条
+/// 4) 短时间大幅跳滚且无锚点重叠时拒绝污染顺序；跨时段回来有全新消息再安全追加
 public final class ConversationMemoryStore {
     public static let maxMessagesPerConversation = 500
+    /// 短时间内无锚点重叠的跳跃（如拖滚动条跳到很早以前）不追加到末尾，防止顺序错乱
+    public static let unanchoredAppendMinGapSeconds: TimeInterval = 45
 
     private let baseDirectory: URL
     private var cache: [String: StoredConversation] = [:]
@@ -114,9 +120,16 @@ public final class ConversationMemoryStore {
         if let hit = cache[key] { return hit }
         let url = fileURL(forKey: key)
         guard let data = try? Data(contentsOf: url),
-              let conv = try? decoder.decode(StoredConversation.self, from: data)
+              var conv = try? decoder.decode(StoredConversation.self, from: data)
         else { return nil }
-        cache[key] = conv
+        // 自动清洗旧版本滚动产生的重复与碎片记录
+        let cleaned = Self.compactDuplicates(conv.messages)
+        if cleaned.count != conv.messages.count {
+            conv.messages = cleaned
+            save(conv)
+        } else {
+            cache[key] = conv
+        }
         return conv
     }
 
@@ -130,9 +143,15 @@ public final class ConversationMemoryStore {
         var list: [StoredConversation] = []
         for url in files where url.pathExtension == "json" {
             if let data = try? Data(contentsOf: url),
-               let conv = try? decoder.decode(StoredConversation.self, from: data)
+               var conv = try? decoder.decode(StoredConversation.self, from: data)
             {
-                cache[conv.key] = conv
+                let cleaned = Self.compactDuplicates(conv.messages)
+                if cleaned.count != conv.messages.count {
+                    conv.messages = cleaned
+                    save(conv)
+                } else {
+                    cache[conv.key] = conv
+                }
                 list.append(conv)
             }
         }
@@ -144,21 +163,39 @@ public final class ConversationMemoryStore {
         peerName: String,
         isGroup: Bool,
         visibleMessages: [ChatMessage],
-        now: Date = Date()
+        now: Date = Date(),
+        allowUnanchoredAppend: Bool = false
     ) -> MemoryMergeResult {
         let cleanPeer = peerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectivePeer = cleanPeer.isEmpty ? "当前微信会话" : cleanPeer
-        let key = Self.conversationKey(for: effectivePeer)
+        guard !cleanPeer.isEmpty else {
+            return MemoryMergeResult(
+                conversation: StoredConversation(key: "unnamed", peerName: "", isGroup: isGroup),
+                addedCount: 0,
+                prependedCount: 0,
+                visibleCount: visibleMessages.count,
+                skippedUnanchoredScroll: true
+            )
+        }
 
-        var existing = load(peerName: effectivePeer)
-            ?? StoredConversation(key: key, peerName: effectivePeer, isGroup: isGroup, messages: [], rollingSummary: "", updatedAt: now)
+        let key = Self.conversationKey(for: cleanPeer)
+        var existing = load(peerName: cleanPeer)
+            ?? StoredConversation(key: key, peerName: cleanPeer, isGroup: isGroup, messages: [], rollingSummary: "", updatedAt: now)
 
-        existing.peerName = effectivePeer
+        existing.peerName = cleanPeer
         if isGroup { existing.isGroup = true }
 
-        let stitched = Self.stitchMessages(existing: existing.messages, incoming: visibleMessages, now: now)
-        let changed = stitched.addedCount > 0 || stitched.prependedCount > 0 || stitched.messages != existing.messages
+        let canAppendIfUnanchored = allowUnanchoredAppend
+            || existing.messages.isEmpty
+            || now.timeIntervalSince(existing.updatedAt) >= Self.unanchoredAppendMinGapSeconds
 
+        let stitched = Self.stitchMessages(
+            existing: existing.messages,
+            incoming: visibleMessages,
+            now: now,
+            allowUnanchoredAppend: canAppendIfUnanchored
+        )
+
+        let changed = stitched.addedCount > 0 || stitched.prependedCount > 0 || stitched.messages != existing.messages
         existing.messages = stitched.messages
         if changed {
             existing.updatedAt = now
@@ -171,7 +208,8 @@ public final class ConversationMemoryStore {
             conversation: existing,
             addedCount: stitched.addedCount,
             prependedCount: stitched.prependedCount,
-            visibleCount: visibleMessages.count
+            visibleCount: visibleMessages.count,
+            skippedUnanchoredScroll: stitched.skippedUnanchoredScroll
         )
     }
 
@@ -191,6 +229,18 @@ public final class ConversationMemoryStore {
         try? FileManager.default.removeItem(at: fileURL(forKey: key))
     }
 
+    public func clearAll() {
+        cache.removeAll()
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: baseDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for url in files where url.pathExtension == "json" {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private func save(_ conversation: StoredConversation) {
         cache[conversation.key] = conversation
         let url = fileURL(forKey: conversation.key)
@@ -203,135 +253,374 @@ public final class ConversationMemoryStore {
         baseDirectory.appendingPathComponent("\(key).json")
     }
 
-    // MARK: - 核心拼接算法（纯函数，可直接单测）
+    // MARK: - LCS 单调锚点序列对齐拼接引擎（严格保序 + 零重复 + 碎片吸收）
 
     public struct StitchOutput: Equatable, Sendable {
         public let messages: [StoredChatMessage]
         public let addedCount: Int
         public let prependedCount: Int
+        public let skippedUnanchoredScroll: Bool
     }
 
     public static func stitchMessages(
         existing: [StoredChatMessage],
         incoming: [ChatMessage],
         now: Date = Date(),
-        maxCount: Int = maxMessagesPerConversation
+        maxCount: Int = maxMessagesPerConversation,
+        allowUnanchoredAppend: Bool = true
     ) -> StitchOutput {
-        let cleanedIncoming = incoming.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !cleanedIncoming.isEmpty else {
-            return StitchOutput(messages: existing, addedCount: 0, prependedCount: 0)
+        // 1. 清洗输入并折叠同一屏内可能因气泡拆行产生的紧邻重复残片
+        let cleaned = sanitizeIncoming(incoming)
+        guard !cleaned.isEmpty else {
+            return StitchOutput(messages: existing, addedCount: 0, prependedCount: 0, skippedUnanchoredScroll: false)
         }
 
+        // 首次建档：过滤掉顶底边缘极短残片（<4字且标记 isEdgeClipped）
         if existing.isEmpty {
-            let seeded = cleanedIncoming.suffix(maxCount).map {
+            let initial = cleaned.filter { !($0.isEdgeClipped && normalizeForCompare($0.text).count < 4) }
+            let seeded = (initial.isEmpty ? cleaned : initial).suffix(maxCount).map {
                 StoredChatMessage(sender: $0.sender, senderName: $0.senderName, text: $0.text, firstSeenAt: now)
             }
-            return StitchOutput(messages: Array(seeded), addedCount: seeded.count, prependedCount: 0)
+            return StitchOutput(messages: Array(seeded), addedCount: seeded.count, prependedCount: 0, skippedUnanchoredScroll: false)
         }
 
-        var timeline = existing
+        // 2. 合并被 OCR 拆分成两条的相邻气泡（对齐已有单条完整气泡）
+        let normalizedIncoming = coalesceSplitBubbles(incoming: cleaned, against: existing)
 
-        // 1. 检查当前画面是否已完整落于已有历史中的某个连续窗口（用户往上翻旧记录回看时避免重复）
-        if let matchStart = findContainedWindowStart(in: timeline, pattern: cleanedIncoming) {
-            for offset in 0..<cleanedIncoming.count {
-                upgradeMessage(&timeline[matchStart + offset], with: cleanedIncoming[offset])
-            }
-            return StitchOutput(messages: timeline, addedCount: 0, prependedCount: 0)
-        }
+        // 3. 计算 existing 与 normalizedIncoming 之间的最长单调锚点对齐（LCS）
+        let anchors = computeMonotonicAnchors(existing: existing, incoming: normalizedIncoming)
 
-        // 2. 正常向下新增：寻找「已有尾部」与「新屏头部」的最长模糊重叠
-        let maxTailOverlap = min(timeline.count, cleanedIncoming.count)
-        for overlap in stride(from: maxTailOverlap, through: 1, by: -1) {
-            let tailStart = timeline.count - overlap
-            var allMatched = true
-            for i in 0..<overlap {
-                if !messagesMatch(timeline[tailStart + i], cleanedIncoming[i], allowEdgeClip: i == 0 || i == overlap - 1) {
-                    allMatched = false
-                    break
-                }
+        // 无任何锚点重合：
+        if anchors.isEmpty {
+            // 如果用户正在短时间内大幅滚动翻老记录，拒绝把老消息错追加到最新末尾！
+            guard allowUnanchoredAppend else {
+                return StitchOutput(messages: existing, addedCount: 0, prependedCount: 0, skippedUnanchoredScroll: true)
             }
-            if allMatched {
-                for i in 0..<overlap {
-                    upgradeMessage(&timeline[tailStart + i], with: cleanedIncoming[i])
-                }
-                let appended = cleanedIncoming[overlap...].map {
-                    StoredChatMessage(sender: $0.sender, senderName: $0.senderName, text: $0.text, firstSeenAt: now)
-                }
-                timeline.append(contentsOf: appended)
-                if timeline.count > maxCount {
-                    timeline = Array(timeline.suffix(maxCount))
-                }
-                return StitchOutput(messages: timeline, addedCount: appended.count, prependedCount: 0)
+            // 跨时段（>45s）回来出现全新对话：再做一次全局去重后按顺序追加到末尾
+            var timeline = existing
+            var added = 0
+            for msg in normalizedIncoming {
+                if msg.isEdgeClipped && normalizeForCompare(msg.text).count < 4 { continue }
+                if containsGlobally(msg, in: timeline) { continue }
+                timeline.append(StoredChatMessage(sender: msg.sender, senderName: msg.senderName, text: msg.text, firstSeenAt: now))
+                added += 1
             }
+            timeline = compactDuplicates(timeline)
+            if timeline.count > maxCount { timeline = Array(timeline.suffix(maxCount)) }
+            return StitchOutput(messages: timeline, addedCount: added, prependedCount: 0, skippedUnanchoredScroll: false)
         }
 
-        // 3. 用户向上滚动补录更早的历史消息：寻找「新屏尾部」与「已有头部」的最长模糊重叠
-        let maxHeadOverlap = min(timeline.count, cleanedIncoming.count)
-        for overlap in stride(from: maxHeadOverlap, through: 1, by: -1) {
-            let incStart = cleanedIncoming.count - overlap
-            var allMatched = true
-            for i in 0..<overlap {
-                if !messagesMatch(timeline[i], cleanedIncoming[incStart + i], allowEdgeClip: i == 0 || i == overlap - 1) {
-                    allMatched = false
-                    break
+        // 4. 按锚点精准分三段归位（头部补录 / 中间补齐与升级 / 尾部新增），严格保序！
+        var result: [StoredChatMessage] = []
+        var prependedCount = 0
+        var addedCount = 0
+
+        let firstE = anchors[0].eIdx
+        let firstI = anchors[0].iIdx
+        let lastE = anchors[anchors.count - 1].eIdx
+        let lastI = anchors[anchors.count - 1].iIdx
+
+        // 4A. 首个锚点之前：保留 existing[0..<firstE]
+        if firstE > 0 {
+            result.append(contentsOf: existing[0..<firstE])
+        }
+
+        // 仅当首个锚点位于或极接近 existing 头部（firstE <= 1），且新屏前面有更早的历史消息时，向前补录（Prepend）
+        if firstI > 0 {
+            let earlierSlice = Array(normalizedIncoming[0..<firstI])
+            if firstE == 0 {
+                // 严格插入到 existing[0] 之前，保持时间从早到晚
+                var toPrepend: [StoredChatMessage] = []
+                for msg in earlierSlice {
+                    if msg.isEdgeClipped && normalizeForCompare(msg.text).count < 4 { continue }
+                    if containsGlobally(msg, in: existing) || containsGlobally(msg, in: toPrepend) { continue }
+                    toPrepend.append(StoredChatMessage(sender: msg.sender, senderName: msg.senderName, text: msg.text, firstSeenAt: now))
                 }
-            }
-            if allMatched {
-                for i in 0..<overlap {
-                    upgradeMessage(&timeline[i], with: cleanedIncoming[incStart + i])
+                result.insert(contentsOf: toPrepend, at: 0)
+                prependedCount += toPrepend.count
+            } else {
+                // firstE > 0：用户只是回看中间历史，尝试用更完整的 incoming 升级已有边缘残片，不乱插！
+                for msg in earlierSlice {
+                    upgradeMatchingInSlice(&result, range: 0..<result.count, with: msg)
                 }
-                let earlier = cleanedIncoming[..<incStart].map {
-                    StoredChatMessage(sender: $0.sender, senderName: $0.senderName, text: $0.text, firstSeenAt: now)
-                }
-                timeline.insert(contentsOf: earlier, at: 0)
-                if timeline.count > maxCount {
-                    timeline = Array(timeline.suffix(maxCount))
-                }
-                return StitchOutput(messages: timeline, addedCount: 0, prependedCount: earlier.count)
             }
         }
 
-        // 4. 跨长时间无重叠（例如群里刷了几十条之后重新点进来）：对照最近 15 条去重后顺序追加
-        let recentTail = Array(timeline.suffix(15))
-        var genuinelyNew: [StoredChatMessage] = []
-        for msg in cleanedIncoming {
-            let duplicate = recentTail.contains { messagesMatch($0, msg, allowEdgeClip: true) }
-            if !duplicate {
-                genuinelyNew.append(StoredChatMessage(sender: msg.sender, senderName: msg.senderName, text: msg.text, firstSeenAt: now))
+        // 4B. 逐个处理锚点及其间隔
+        for aIdx in 0..<anchors.count {
+            let cur = anchors[aIdx]
+            var anchorMsg = existing[cur.eIdx]
+            upgradeMessage(&anchorMsg, with: normalizedIncoming[cur.iIdx])
+            result.append(anchorMsg)
+
+            guard aIdx + 1 < anchors.count else { break }
+            let next = anchors[aIdx + 1]
+            let existingGap = (cur.eIdx + 1)..<next.eIdx
+            let incomingGap = (cur.iIdx + 1)..<next.iIdx
+
+            if existingGap.isEmpty && !incomingGap.isEmpty {
+                // 原本中间漏识别的消息，现在滚清晰了：按原顺序精准插回两个锚点之间！
+                for idx in incomingGap {
+                    let msg = normalizedIncoming[idx]
+                    if msg.isEdgeClipped && normalizeForCompare(msg.text).count < 4 { continue }
+                    if isFragmentOfAdjacent(msg, prev: result.last, next: existing[next.eIdx]) { continue }
+                    if containsGlobally(msg, in: existing) || containsGlobally(msg, in: result) { continue }
+                    result.append(StoredChatMessage(sender: msg.sender, senderName: msg.senderName, text: msg.text, firstSeenAt: now))
+                    prependedCount += 1
+                }
+            } else if !existingGap.isEmpty {
+                // 保留原有中间消息，并用 incomingGap 中更完整的内容做原位升级（绝不重复添加）
+                var gapCopy = Array(existing[existingGap])
+                for idx in incomingGap {
+                    upgradeMatchingInSlice(&gapCopy, range: 0..<gapCopy.count, with: normalizedIncoming[idx])
+                }
+                result.append(contentsOf: gapCopy)
             }
         }
-        timeline.append(contentsOf: genuinelyNew)
-        if timeline.count > maxCount {
-            timeline = Array(timeline.suffix(maxCount))
+
+        // 4C. 最后一个锚点之后
+        if lastE + 1 < existing.count {
+            var tailCopy = Array(existing[(lastE + 1)..<existing.count])
+            if lastI + 1 < normalizedIncoming.count {
+                // 用户停在历史中间，不是最底部：仅尝试原位升级后续已存气泡，绝不往末尾追加！
+                for idx in (lastI + 1)..<normalizedIncoming.count {
+                    upgradeMatchingInSlice(&tailCopy, range: 0..<tailCopy.count, with: normalizedIncoming[idx])
+                }
+            }
+            result.append(contentsOf: tailCopy)
+        } else if lastI + 1 < normalizedIncoming.count {
+            // lastE 已经是时间线最底端：新屏后面的消息就是最新到达的消息，按顺序追加！
+            for idx in (lastI + 1)..<normalizedIncoming.count {
+                let msg = normalizedIncoming[idx]
+                if msg.isEdgeClipped && normalizeForCompare(msg.text).count < 4 { continue }
+                if isFragmentOfAdjacent(msg, prev: result.last, next: nil) { continue }
+                if containsGlobally(msg, in: result) { continue }
+                result.append(StoredChatMessage(sender: msg.sender, senderName: msg.senderName, text: msg.text, firstSeenAt: now))
+                addedCount += 1
+            }
         }
-        return StitchOutput(messages: timeline, addedCount: genuinelyNew.count, prependedCount: 0)
+
+        // 5. 最终清理相邻碎片与重复，并截断至最大容量
+        result = compactDuplicates(result)
+        if result.count > maxCount {
+            result = Array(result.suffix(maxCount))
+        }
+
+        return StitchOutput(
+            messages: result,
+            addedCount: addedCount,
+            prependedCount: prependedCount,
+            skippedUnanchoredScroll: false
+        )
     }
 
-    private static func findContainedWindowStart(in timeline: [StoredChatMessage], pattern: [ChatMessage]) -> Int? {
-        guard !pattern.isEmpty, pattern.count <= timeline.count else { return nil }
-        // 从尾部往回搜，优先匹配最近出现的位置
-        for start in stride(from: timeline.count - pattern.count, through: 0, by: -1) {
-            var matched = true
-            for i in 0..<pattern.count {
-                if !messagesMatch(timeline[start + i], pattern[i], allowEdgeClip: i == 0 || i == pattern.count - 1) {
-                    matched = false
-                    break
+    // MARK: - 锚点对齐 & 去重核心辅助
+
+    private struct AnchorPair {
+        let eIdx: Int
+        let iIdx: Int
+    }
+
+    /// 用动态规划求 existing 与 incoming 的最长单调匹配锚点序列（兼容边缘截断与轻微 OCR 误差）
+    private static func computeMonotonicAnchors(
+        existing: [StoredChatMessage],
+        incoming: [ChatMessage]
+    ) -> [AnchorPair] {
+        let n = existing.count
+        let m = incoming.count
+        guard n > 0, m > 0 else { return [] }
+
+        // 仅对齐 existing 最近 160 条（覆盖绝大部分回翻与新消息），保证 O(n*m) 亚毫秒级
+        let offsetE = max(0, n - 160)
+        let sliceE = Array(existing[offsetE..<n])
+        let sn = sliceE.count
+
+        // dp[i][j] = 最长匹配对数（偏好更靠近尾部的匹配）
+        var dp = Array(repeating: Array(repeating: 0, count: m + 1), count: sn + 1)
+        var matchMatrix = Array(repeating: Array(repeating: false, count: m), count: sn)
+
+        for i in 0..<sn {
+            for j in 0..<m {
+                let isEdge = i == 0 || i == sn - 1 || j == 0 || j == m - 1 || incoming[j].isEdgeClipped
+                if messagesMatch(sliceE[i], incoming[j], allowEdgeClip: isEdge) {
+                    matchMatrix[i][j] = true
+                    dp[i + 1][j + 1] = dp[i][j] + 1
+                } else {
+                    dp[i + 1][j + 1] = max(dp[i][j + 1], dp[i + 1][j])
                 }
             }
-            if matched { return start }
         }
-        return nil
+
+        guard dp[sn][m] > 0 else { return [] }
+
+        // 回溯还原严格递增的锚点序列（当分数相同时优先偏向最新/靠后锚点）
+        var anchors: [AnchorPair] = []
+        var i = sn
+        var j = m
+        while i > 0 && j > 0 {
+            if matchMatrix[i - 1][j - 1] && dp[i][j] == dp[i - 1][j - 1] + 1 {
+                anchors.append(AnchorPair(eIdx: offsetE + i - 1, iIdx: j - 1))
+                i -= 1
+                j -= 1
+            } else if dp[i - 1][j] >= dp[i][j - 1] {
+                i -= 1
+            } else {
+                j -= 1
+            }
+        }
+        anchors.reverse()
+
+        // 防止单条极短常见词（如「好的」「ok」「嗯」）误锚定到几十条前的无关位置：
+        // 若仅命中 1 个锚点且文本极短（<=3 字符）且不在两端，视作不可靠锚点
+        if anchors.count == 1 {
+            let a = anchors[0]
+            let normLen = normalizeForCompare(incoming[a.iIdx].text).count
+            let atBoundary = a.eIdx == existing.count - 1 || a.eIdx == 0
+            if normLen <= 3 && !atBoundary {
+                return []
+            }
+        }
+
+        return anchors
+    }
+
+    /// 合并同一屏内因行距稍大而被 OCR 拆成两条、但实际上等于 existing 中某条完整气泡的相邻项
+    private static func coalesceSplitBubbles(incoming: [ChatMessage], against existing: [StoredChatMessage]) -> [ChatMessage] {
+        guard incoming.count >= 2, !existing.isEmpty else { return incoming }
+        var out: [ChatMessage] = []
+        var i = 0
+        while i < incoming.count {
+            if i + 1 < incoming.count && incoming[i].sender == incoming[i + 1].sender {
+                let mergedText = incoming[i].text + "\n" + incoming[i + 1].text
+                let candidate = ChatMessage(
+                    sender: incoming[i].sender,
+                    senderName: incoming[i].senderName ?? incoming[i + 1].senderName,
+                    text: mergedText,
+                    isEdgeClipped: incoming[i].isEdgeClipped || incoming[i + 1].isEdgeClipped
+                )
+                if existing.contains(where: { messagesMatch($0, candidate, allowEdgeClip: false) }) {
+                    out.append(candidate)
+                    i += 2
+                    continue
+                }
+            }
+            out.append(incoming[i])
+            i += 1
+        }
+        return out
+    }
+
+    private static func sanitizeIncoming(_ incoming: [ChatMessage]) -> [ChatMessage] {
+        var out: [ChatMessage] = []
+        for raw in incoming {
+            let text = raw.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let msg = ChatMessage(
+                id: raw.id,
+                sender: raw.sender,
+                senderName: raw.senderName,
+                text: text,
+                isEdgeClipped: raw.isEdgeClipped
+            )
+            if let last = out.last,
+               last.sender == msg.sender,
+               normalizeForCompare(last.text) == normalizeForCompare(msg.text),
+               normalizeForCompare(msg.text).count >= 4
+            {
+                continue
+            }
+            out.append(msg)
+        }
+        return out
+    }
+
+    /// 清理已有时间线中的连续重复与被完整气泡包含的残片（自愈历史脏数据）
+    public static func compactDuplicates(_ messages: [StoredChatMessage]) -> [StoredChatMessage] {
+        guard messages.count >= 2 else { return messages }
+        var out: [StoredChatMessage] = []
+        for msg in messages {
+            let norm = normalizeForCompare(msg.text)
+            guard !norm.isEmpty else { continue }
+
+            // 检查是否与最近 6 条中的某条重复或互为半截残片
+            let windowStart = max(0, out.count - 6)
+            var mergedIntoExisting = false
+            for idx in windowStart..<out.count {
+                let prev = out[idx]
+                guard prev.sender == msg.sender else { continue }
+                let prevNorm = normalizeForCompare(prev.text)
+                if prevNorm == norm && norm.count >= 4 {
+                    if out[idx].senderName == nil, let sn = msg.senderName { out[idx].senderName = sn }
+                    mergedIntoExisting = true
+                    break
+                }
+                if min(prevNorm.count, norm.count) >= 6 {
+                    if prevNorm.contains(norm) {
+                        mergedIntoExisting = true
+                        break
+                    }
+                    if norm.contains(prevNorm) {
+                        out[idx].text = msg.text
+                        if out[idx].senderName == nil, let sn = msg.senderName { out[idx].senderName = sn }
+                        mergedIntoExisting = true
+                        break
+                    }
+                    if diceSimilarity(prevNorm, norm) >= 0.88 && numbersCompatible(prevNorm, norm) {
+                        if msg.text.count > out[idx].text.count { out[idx].text = msg.text }
+                        mergedIntoExisting = true
+                        break
+                    }
+                }
+            }
+            if !mergedIntoExisting {
+                out.append(msg)
+            }
+        }
+        return out
+    }
+
+    private static func containsGlobally(_ msg: ChatMessage, in list: [StoredChatMessage]) -> Bool {
+        let norm = normalizeForCompare(msg.text)
+        guard !norm.isEmpty else { return true }
+        // 极短常见回复（如「好的」「收到」「ok」）允许在不同时间点再次出现，只查最近 3 条防连刷
+        if norm.count <= 4 {
+            return list.suffix(3).contains { $0.sender == msg.sender && normalizeForCompare($0.text) == norm }
+        }
+        // 长文本/正常消息：在最近 80 条中全局防重
+        return list.suffix(80).contains { item in
+            messagesMatch(item, msg, allowEdgeClip: msg.isEdgeClipped)
+        }
+    }
+
+    private static func isFragmentOfAdjacent(_ msg: ChatMessage, prev: StoredChatMessage?, next: StoredChatMessage?) -> Bool {
+        let norm = normalizeForCompare(msg.text)
+        guard norm.count >= 3 else { return false }
+        for neighbor in [prev, next].compactMap({ $0 }) where neighbor.sender == msg.sender {
+            let nn = normalizeForCompare(neighbor.text)
+            if nn.count > norm.count && nn.contains(norm) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func upgradeMatchingInSlice(_ list: inout [StoredChatMessage], range: Range<Int>, with incoming: ChatMessage) {
+        for idx in range {
+            if messagesMatch(list[idx], incoming, allowEdgeClip: true) {
+                upgradeMessage(&list[idx], with: incoming)
+                return
+            }
+        }
     }
 
     private static func upgradeMessage(_ existing: inout StoredChatMessage, with incoming: ChatMessage) {
         if existing.senderName == nil, let name = incoming.senderName, !name.isEmpty {
             existing.senderName = name
         }
-        // 屏幕边缘半截气泡滚动完整后，自动替换为更完整的正文
-        if incoming.text.count > existing.text.count + 2 {
+        if !incoming.isEdgeClipped && incoming.text.count > existing.text.count + 1 {
             let normOld = normalizeForCompare(existing.text)
             let normNew = normalizeForCompare(incoming.text)
-            if !normOld.isEmpty && (normNew.contains(normOld) || diceSimilarity(normOld, normNew) >= 0.72) {
+            if !normOld.isEmpty && (normNew.contains(normOld) || diceSimilarity(normOld, normNew) >= 0.75) {
                 existing.text = incoming.text
             }
         }
@@ -346,14 +635,38 @@ public final class ConversationMemoryStore {
 
         if allowEdgeClip {
             let shorter = min(na.count, nb.count)
-            if shorter >= 4 && (na.contains(nb) || nb.contains(na)) {
+            if shorter >= 6 && (na.contains(nb) || nb.contains(na)) {
                 return true
             }
         }
+        // 外贸聊天里不同价格/数量/型号（数字不同）绝不能误判为同一条消息
+        guard numbersCompatible(na, nb) else { return false }
         if min(na.count, nb.count) >= 6 {
-            return diceSimilarity(na, nb) >= 0.85
+            return diceSimilarity(na, nb) >= 0.84
         }
         return false
+    }
+
+    private static func numbersCompatible(_ a: String, _ b: String) -> Bool {
+        let da = extractDigitTokens(a)
+        let db = extractDigitTokens(b)
+        if da.isEmpty && db.isEmpty { return true }
+        return da == db
+    }
+
+    private static func extractDigitTokens(_ s: String) -> [String] {
+        var tokens: [String] = []
+        var cur = ""
+        for ch in s {
+            if ch.isASCII && ch.isNumber {
+                cur.append(ch)
+            } else if !cur.isEmpty {
+                tokens.append(cur)
+                cur = ""
+            }
+        }
+        if !cur.isEmpty { tokens.append(cur) }
+        return tokens
     }
 
     private static func normalizeForCompare(_ text: String) -> String {

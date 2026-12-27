@@ -54,14 +54,13 @@ public actor WeChatContextReader {
         }
 
         let cgImage = try await captureSingleWindowImage(windowID: window.windowID, fallbackSize: window.quartzFrame.size)
-        let layout = detectLayout(in: cgImage, windowPointSize: window.quartzFrame.size)
-        self.lastLayout = layout
+        var layout = detectLayout(in: cgImage, windowPointSize: window.quartzFrame.size)
 
-        // 低功耗像素变化检测：仅比对聊天标题栏 + 消息历史区
+        // 低功耗像素变化检测：覆盖宽幅顶栏 + 消息历史区（确保切换对话瞬间就能感知到顶栏变化！）
         let watchRect = CGRect(
-            x: layout.chatPaneMinX,
+            x: layout.isStandaloneChatWindow ? 0.0 : 0.16,
             y: 0.0,
-            width: max(0.35, 1.0 - layout.chatPaneMinX),
+            width: layout.isStandaloneChatWindow ? 1.0 : 0.84,
             height: layout.composerMinY
         )
         let fingerprint = computeFingerprint(image: cgImage, normalizedROI: watchRect)
@@ -71,29 +70,67 @@ public actor WeChatContextReader {
            let prev = lastFrameFingerprint,
            !hasSignificantPixelChange(prev: prev, curr: fingerprint)
         {
+            self.lastLayout = layout
             return CaptureOutcome(context: nil, layout: layout, unchanged: true)
         }
 
-        lastWindowID = window.windowID
-        lastFrameFingerprint = fingerprint
-
-        // 1. 识别顶部联系人/群聊标题
-        let headerImage = crop(image: cgImage, normalizedTopLeftRect: layout.headerRectNormalized)
-        let rawHeaderText: String
-        if let headerImage {
-            let headerObs = try recognizeText(in: headerImage, sampleBubbleColor: false)
-            rawHeaderText = headerObs
-                .sorted { $0.topLeftRect.minX < $1.topLeftRect.minX }
-                .map(\.text)
-                .joined(separator: " ")
-        } else {
-            rawHeaderText = window.title
+        // 滚动防抖：画面刚发生变动时等待 280ms 复核，避免抓取滚动中途的模糊残帧导致碎片消息
+        var settledImage = cgImage
+        var settledFingerprint = fingerprint
+        if !forceOCR {
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            if let retryImg = try? await captureSingleWindowImage(windowID: window.windowID, fallbackSize: window.quartzFrame.size) {
+                let retryFp = computeFingerprint(image: retryImg, normalizedROI: watchRect)
+                if hasSignificantPixelChange(prev: fingerprint, curr: retryFp) {
+                    // 用户仍在持续滚轮滚动中：等下一轮稳定后再做 OCR，绝不录半截滚动帧
+                    lastFrameFingerprint = retryFp
+                    lastWindowID = window.windowID
+                    self.lastLayout = layout
+                    return CaptureOutcome(context: nil, layout: layout, unchanged: true)
+                }
+                settledImage = retryImg
+                settledFingerprint = retryFp
+                layout = detectLayout(in: retryImg, windowPointSize: window.quartzFrame.size)
+            }
         }
 
-        let cleanedHeader = ChatParser.cleanPeerTitle(rawHeaderText.isEmpty ? window.title : rawHeaderText)
+        lastWindowID = window.windowID
+        lastFrameFingerprint = settledFingerprint
 
-        // 2. 识别聊天消息区气泡（含像素级绿色气泡检测）
-        let messagesImage = crop(image: cgImage, normalizedTopLeftRect: layout.messagesRectNormalized)
+        // 1. 宽幅顶部标题栏 OCR：覆盖微信 4.x 任意侧栏宽度，精准拿到联系人/群聊名并校准 chatPaneMinX
+        let wideHeaderRect = layout.wideHeaderScanRectNormalized
+        var peerTitle = ""
+        var isGroup = false
+        if let headerImage = crop(image: settledImage, normalizedTopLeftRect: wideHeaderRect) {
+            let headerObs = try recognizeText(in: headerImage, sampleBubbleColor: false)
+            let extracted = ChatParser.extractHeaderPeer(
+                observations: headerObs,
+                scanRect: wideHeaderRect,
+                isStandalone: layout.isStandaloneChatWindow
+            )
+            peerTitle = extracted.title
+            isGroup = extracted.isGroup
+            if let inferredX = extracted.inferredChatPaneMinX {
+                layout = DetectedWeChatLayout(
+                    isStandaloneChatWindow: layout.isStandaloneChatWindow,
+                    chatPaneMinX: inferredX,
+                    headerMaxY: layout.headerMaxY,
+                    composerMinY: layout.composerMinY
+                )
+            }
+        }
+
+        // 若宽幅顶栏仍未读到（例如独立弹窗），仅在窗口标题不是泛称「微信」时兜底
+        if peerTitle.isEmpty {
+            let fallbackTitle = ChatParser.cleanPeerTitle(window.title)
+            peerTitle = fallbackTitle.title
+            isGroup = fallbackTitle.isGroup
+        }
+
+        self.lastLayout = layout
+
+        // 2. 识别聊天消息区气泡（含边缘截断标记与绿气泡像素采样）
+        let messagesImage = crop(image: settledImage, normalizedTopLeftRect: layout.messagesRectNormalized)
         let messageObs: [OCRObservation]
         if let messagesImage {
             messageObs = try recognizeText(in: messagesImage, sampleBubbleColor: true)
@@ -103,14 +140,14 @@ public actor WeChatContextReader {
 
         let messages = ChatParser.buildConversation(
             observations: messageObs,
-            peerName: cleanedHeader.title,
-            isGroup: cleanedHeader.isGroup
+            peerName: peerTitle,
+            isGroup: isGroup
         )
-        let digest = ChatParser.conversationDigest(peerName: cleanedHeader.title, messages: messages)
+        let digest = ChatParser.conversationDigest(peerName: peerTitle, messages: messages)
 
         let ctx = CapturedChatContext(
-            peerName: cleanedHeader.title,
-            isGroup: cleanedHeader.isGroup,
+            peerName: peerTitle,
+            isGroup: isGroup,
             messages: messages,
             digest: digest,
             capturedAt: Date(),

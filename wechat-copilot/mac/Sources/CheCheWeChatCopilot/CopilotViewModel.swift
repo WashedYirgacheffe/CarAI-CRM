@@ -266,17 +266,38 @@ public final class CopilotViewModel: ObservableObject {
         }
     }
 
-    /// 把本屏识别到的气泡并入本地持久化长记忆时间线（支持群聊向上翻页补录与新消息平滑追加）
+    /// 把本屏识别到的气泡严格按当前联系人/群聊归属并入时间线（绝不沿用上一个联系人名串号！）
     private func applyCapturedSnapshot(_ rawCtx: CapturedChatContext, forceAI: Bool) {
-        let peerName = rawCtx.peerName.isEmpty ? (activeConversation?.peerName ?? "当前微信会话") : rawCtx.peerName
+        let peerName = rawCtx.peerName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 关键保护：未识别到有效聊天对象名时（例如微信切窗瞬间或打开了非聊天页），绝不写入上一个联系人的记忆！
+        guard !peerName.isEmpty else {
+            if forceAI {
+                showToast("未识别到当前微信联系人标题，请确认微信停留在聊天界面")
+            }
+            return
+        }
+
         let peerKey = ConversationMemoryStore.conversationKey(for: peerName)
         let switchedConversation = lastPeerKey != nil && lastPeerKey != peerKey
         lastPeerKey = peerKey
 
+        // 切换到新联系人/新群聊时：立刻清空上一位联系人的 AI 建议、编辑态与客户卡，彻底杜绝串号！
+        if switchedConversation {
+            aiTask?.cancel()
+            isGeneratingAI = false
+            response = nil
+            errorMessage = nil
+            lastAppliedSuggestionId = nil
+            editingSuggestionId = nil
+            lastGeneratedDigest = nil
+        }
+
         let merge = memoryStore.ingest(
             peerName: peerName,
             isGroup: rawCtx.isGroup,
-            visibleMessages: rawCtx.messages
+            visibleMessages: rawCtx.messages,
+            allowUnanchoredAppend: forceAI || rawCtx.source == .clipboard
         )
         let conv = merge.conversation
         activeConversation = conv
@@ -285,7 +306,7 @@ public final class CopilotViewModel: ObservableObject {
             savedConversations = memoryStore.loadAll()
         }
 
-        // 发送给 AI 的是拼接后的长上下文（最多 40 条）+ 持久化早期滚动摘要
+        // 发送给 AI 的是按时间严格排好序的长上下文（最多 40 条）+ 持久化早期滚动摘要
         let mergedMessages = conv.messages.suffix(40).map(\.asChatMessage)
         let mergedDigest = ChatParser.conversationDigest(peerName: conv.peerName, messages: Array(mergedMessages))
 
@@ -301,8 +322,13 @@ public final class CopilotViewModel: ObservableObject {
         )
         errorMessage = nil
 
+        if merge.skippedUnanchoredScroll && !forceAI {
+            showToast("正在浏览较早历史，缓慢滚动可自动按序拼接")
+            return
+        }
+
         if merge.prependedCount > 0 && merge.addedCount == 0 && !forceAI {
-            showToast("已向前补录 \(merge.prependedCount) 条更早历史 · 共沉淀 \(conv.messages.count) 条记忆")
+            showToast("已按序补录 \(merge.prependedCount) 条更早历史 · 共 \(conv.messages.count) 条")
             return
         }
 
@@ -311,8 +337,9 @@ public final class CopilotViewModel: ObservableObject {
             archiveSilentlyToCRM(context: capturedContext!)
         }
 
-        let hasNewMaterial = switchedConversation || merge.addedCount > 0 || mergedDigest != lastGeneratedDigest
-        let shouldTriggerAI = forceAI || (settings.autoSuggest && hasNewMaterial && !mergedMessages.isEmpty)
+        // 仅在切换会话、有实质尾部新消息、或手动点击刷新时触发 AI（回看历史不再反复触发）
+        let hasNewMaterial = switchedConversation || merge.addedCount > 0
+        let shouldTriggerAI = forceAI || (settings.autoSuggest && hasNewMaterial && mergedDigest != lastGeneratedDigest && !mergedMessages.isEmpty)
         if shouldTriggerAI && settings.isConfigured {
             generateSuggestions()
         }
@@ -387,9 +414,22 @@ public final class CopilotViewModel: ObservableObject {
             capturedContext = nil
             response = nil
             lastGeneratedDigest = nil
+            lastPeerKey = nil
         }
         savedConversations = memoryStore.loadAll()
         showToast("已删除「\(conv.peerName)」的本地记忆")
+    }
+
+    public func clearAllMemories() {
+        memoryStore.clearAll()
+        activeConversation = nil
+        capturedContext = nil
+        response = nil
+        lastGeneratedDigest = nil
+        lastPeerKey = nil
+        visibleMessageCount = 0
+        savedConversations = []
+        showToast("已清空全部本机长期记忆")
     }
 
     public func openMemoryFolderInFinder() {

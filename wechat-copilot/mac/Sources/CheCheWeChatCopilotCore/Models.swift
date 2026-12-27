@@ -14,12 +14,21 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public let sender: ChatSender
     public let senderName: String?
     public let text: String
+    /// 该气泡在当前微信视口中是否紧贴顶边或底边（可能被截断半截，拼接引擎优先保留完整版）
+    public let isEdgeClipped: Bool
 
-    public init(id: String = UUID().uuidString, sender: ChatSender, senderName: String? = nil, text: String) {
+    public init(
+        id: String = UUID().uuidString,
+        sender: ChatSender,
+        senderName: String? = nil,
+        text: String,
+        isEdgeClipped: Bool = false
+    ) {
         self.id = id
         self.sender = sender
         self.senderName = senderName
         self.text = text
+        self.isEdgeClipped = isEdgeClipped
     }
 
     enum CodingKeys: String, CodingKey {
@@ -31,6 +40,7 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.sender = try c.decode(ChatSender.self, forKey: .sender)
         self.senderName = try c.decodeIfPresent(String.self, forKey: .senderName)
         self.text = try c.decode(String.self, forKey: .text)
+        self.isEdgeClipped = false
         self.id = UUID().uuidString
     }
 

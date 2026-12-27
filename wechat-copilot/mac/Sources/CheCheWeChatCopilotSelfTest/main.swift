@@ -159,5 +159,100 @@ let reloadedStore = ConversationMemoryStore(directory: tmpDir)
 let loaded = reloadedStore.load(peerName: "德国项目群")
 check(loaded?.messages.count == 6 && loaded?.rollingSummary.contains("M12") == true, "persists full group timeline and rolling summary across restarts")
 
+// 9. Stress test: 10 real messages scrolled up & down 12 times with edge-clipped fragments & OCR jitter -> MUST stay exactly 10 in exact order!
+let stressStore = ConversationMemoryStore(directory: tmpDir)
+let truth: [ChatMessage] = (1...10).map { i in
+    ChatMessage(
+        sender: i % 2 == 1 ? .customer : .me,
+        senderName: i % 2 == 1 ? "Alex" : nil,
+        text: "Message number \(i): confirming hydraulic valve SKU-882\(i) spec and delivery schedule."
+    )
+}
+let baseTime = Date()
+// Start viewing latest bottom 5 messages [6..10]
+_ = stressStore.ingest(peerName: "Alex Stress", isGroup: false, visibleMessages: Array(truth[5...9]), now: baseTime)
+
+// Scroll UP step-by-step with half-clipped top/bottom edge bubbles + minor OCR jitter
+let windows: [(Range<Int>, Bool, Bool)] = [
+    (4..<9, true, true),   // scroll up 1
+    (3..<8, true, true),   // scroll up 2
+    (1..<6, true, false),  // scroll up 4
+    (0..<5, false, true),  // reached top [1..5]
+    (2..<7, true, true),   // scroll back down
+    (5..<10, true, false), // back to bottom [6..10]
+    (3..<8, true, true),   // scroll up again
+    (0..<5, false, true),  // scroll to top again
+    (4..<9, true, true),   // scroll down again
+    (5..<10, false, false) // settle at bottom
+]
+
+for (step, spec) in windows.enumerated() {
+    var slice = Array(truth[spec.0])
+    if spec.1, let first = slice.first {
+        // Simulate top bubble clipped to its second half
+        let half = String(first.text.suffix(first.text.count / 2))
+        slice[0] = ChatMessage(sender: first.sender, senderName: first.senderName, text: half, isEdgeClipped: true)
+    }
+    if spec.2, let last = slice.last {
+        // Simulate bottom bubble clipped to its first half
+        let half = String(last.text.prefix(last.text.count / 2))
+        slice[slice.count - 1] = ChatMessage(sender: last.sender, senderName: last.senderName, text: half, isEdgeClipped: true)
+    }
+    _ = stressStore.ingest(
+        peerName: "Alex Stress",
+        isGroup: false,
+        visibleMessages: slice,
+        now: baseTime.addingTimeInterval(Double(step + 1) * 1.5),
+        allowUnanchoredAppend: false
+    )
+}
+
+let finalStress = stressStore.load(peerName: "Alex Stress")!
+check(finalStress.messages.count == 10, "10-message chat scrolled up & down 10+ times stays EXACTLY 10 messages (got \(finalStress.messages.count))")
+let exactOrderOK = finalStress.messages.enumerated().allSatisfy { idx, msg in
+    msg.text == truth[idx].text
+}
+check(exactOrderOK, "all 10 messages remain in exact chronological order 1..10 with complete unclipped text")
+
+// 10. Sudden unanchored scroll jump to very old messages within 3 seconds MUST NOT append out-of-order to tail
+let ancientJump = [
+    ChatMessage(sender: .customer, senderName: "Alex", text: "Ancient message from last month about initial catalog."),
+    ChatMessage(sender: .me, text: "Ancient reply sending PDF brochure from last month."),
+]
+let jumpRes = stressStore.ingest(
+    peerName: "Alex Stress",
+    isGroup: false,
+    visibleMessages: ancientJump,
+    now: baseTime.addingTimeInterval(18),
+    allowUnanchoredAppend: false
+)
+check(jumpRes.skippedUnanchoredScroll && jumpRes.conversation.messages.count == 10, "rejects unanchored rapid scroll jump instead of appending old messages after new ones")
+
+// 11. Wide header extraction accurately detects peer switch & ignores left search bar noise
+let scanRect = CGRect(x: 0.14, y: 0.004, width: 0.72, height: 0.072)
+let headerObsA: [OCRObservation] = [
+    OCRObservation(text: "搜索", topLeftRect: CGRect(x: 0.02, y: 0.35, width: 0.06, height: 0.30)),
+    OCRObservation(text: "母上大人", topLeftRect: CGRect(x: 0.15, y: 0.32, width: 0.12, height: 0.35)),
+]
+let peerA = ChatParser.extractHeaderPeer(observations: headerObsA, scanRect: scanRect, isStandalone: false)
+check(peerA.title == "母上大人" && !peerA.isGroup && (peerA.inferredChatPaneMinX ?? 0) > 0.20, "extracts peer A from wide WeChat 4.2 header while ignoring search box")
+
+let headerObsB: [OCRObservation] = [
+    OCRObservation(text: "Carlab 工程群", topLeftRect: CGRect(x: 0.15, y: 0.32, width: 0.16, height: 0.35)),
+    OCRObservation(text: "(18)", topLeftRect: CGRect(x: 0.32, y: 0.34, width: 0.05, height: 0.30)),
+]
+let peerB = ChatParser.extractHeaderPeer(observations: headerObsB, scanRect: scanRect, isStandalone: false)
+check(peerB.title == "Carlab 工程群" && peerB.isGroup, "extracts switched group peer B and merges split member count")
+
+// Switching chats keeps separate conversation memories strictly isolated
+let isoA = stressStore.ingest(peerName: peerA.title, isGroup: peerA.isGroup, visibleMessages: [ChatMessage(sender: .customer, text: "吃面吗？")])
+let isoB = stressStore.ingest(peerName: peerB.title, isGroup: peerB.isGroup, visibleMessages: [ChatMessage(sender: .customer, senderName: "吴偲涵", text: "图纸已更新")])
+check(
+    isoA.conversation.key != isoB.conversation.key &&
+    stressStore.load(peerName: "母上大人")?.messages.count == 1 &&
+    stressStore.load(peerName: "Carlab 工程群")?.messages.count == 1,
+    "strictly isolates memories between different contacts/groups"
+)
+
 print("Summary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

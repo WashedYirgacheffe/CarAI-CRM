@@ -486,6 +486,12 @@ public struct CopilotPanelView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(CheCheTheme.ink(scheme))
                 Spacer()
+                if !viewModel.savedConversations.isEmpty {
+                    Button("清空全部") { viewModel.clearAllMemories() }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(CheCheTheme.danger(scheme))
+                        .buttonStyle(.plain)
+                }
                 Button("返回建议") { viewModel.showHistoryDrawer = false }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(CheCheTheme.agent(scheme))

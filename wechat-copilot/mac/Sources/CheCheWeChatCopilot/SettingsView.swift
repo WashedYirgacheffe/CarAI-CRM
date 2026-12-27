@@ -157,7 +157,9 @@ public struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("打开存储目录") { viewModel.openMemoryFolderInFinder() }
+                    Button("打开目录") { viewModel.openMemoryFolderInFinder() }
+                    Button("清空全部") { viewModel.clearAllMemories() }
+                        .foregroundStyle(.red)
                 }
                 Toggle("收到新消息时自动同步归档到车车 CRM（适合纯工作微信号）", isOn: $settings.autoSyncMemoryToCRM)
                 Text("默认仅保存在本机磁盘（每会话最多 500 条 + AI 滚动摘要），不把私人聊天上传到企业 CRM；需要入库时可在侧栏一键同步。")

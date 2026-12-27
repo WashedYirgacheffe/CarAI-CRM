@@ -55,11 +55,22 @@ public struct DetectedWeChatLayout: Equatable, Sendable {
         self.composerMinY = composerMinY
     }
 
-    /// 聊天标题栏区域（左上角归一化，覆盖微信 4.x 紧贴分割线右侧的联系人名）
+    /// 宽幅顶部标题栏探测区（覆盖微信 4.x 任意会话栏宽度，永不因分栏线误差漏读联系人名）
+    public var wideHeaderScanRectNormalized: CGRect {
+        let minX: CGFloat = isStandaloneChatWindow ? 0.03 : 0.14
+        return CGRect(
+            x: minX,
+            y: 0.004,
+            width: max(0.45, 0.86 - minX),
+            height: max(0.072, headerMaxY + 0.012)
+        )
+    }
+
+    /// 聊天标题栏区域（左上角归一化）
     public var headerRectNormalized: CGRect {
         CGRect(
-            x: chatPaneMinX + 0.008,
-            y: 0.008,
+            x: chatPaneMinX + 0.006,
+            y: 0.006,
             width: max(0.30, 1.0 - chatPaneMinX - 0.14),
             height: max(0.068, headerMaxY)
         )
@@ -126,6 +137,66 @@ public enum ChatParser {
         return (cleaned, false)
     }
 
+    /// 从宽幅顶部标题栏 OCR 结果中精准提取当前聊天对象名，并反推聊天区左边界（彻底杜绝切换对话漏读或串号）
+    public static func extractHeaderPeer(
+        observations: [OCRObservation],
+        scanRect: CGRect,
+        isStandalone: Bool
+    ) -> (title: String, isGroup: Bool, inferredChatPaneMinX: CGFloat?) {
+        let ignoredHeaderNoise: Set<String> = ["搜索", "search", "微信", "wechat", "weixin", "+", "＋", "…", "..."]
+
+        // 将 scanRect 局部归一化坐标换算回整张微信窗口的归一化坐标
+        let candidates: [(text: String, globalMinX: CGFloat, globalMidY: CGFloat, globalRect: CGRect)] = observations.compactMap { obs in
+            let t = obs.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return nil }
+            let low = t.lowercased()
+            if ignoredHeaderNoise.contains(low) { return nil }
+            if t.count == 1 && !t.containsChinese && t.rangeOfCharacter(from: .alphanumerics) == nil { return nil }
+
+            let gx = scanRect.origin.x + obs.topLeftRect.origin.x * scanRect.width
+            let gy = scanRect.origin.y + obs.topLeftRect.midY * scanRect.height
+            let gw = obs.topLeftRect.width * scanRect.width
+            let gh = obs.topLeftRect.height * scanRect.height
+
+            // 主窗口中：左侧会话搜索栏一般位于 x < 0.185，右侧聊天标题位于 x ∈ [0.185, 0.78]
+            if !isStandalone && gx < 0.185 { return nil }
+            if gx > 0.78 { return nil }
+
+            return (t, gx, gy, CGRect(x: gx, y: scanRect.origin.y + obs.topLeftRect.origin.y * scanRect.height, width: gw, height: gh))
+        }
+
+        guard !candidates.isEmpty else {
+            return ("", false, nil)
+        }
+
+        // 取最靠近左侧且居于标题中线的主标题，并合并同一水平行紧邻的碎片（例如 "Alex" + "(12)"）
+        let sorted = candidates.sorted { a, b in
+            if abs(a.globalMidY - b.globalMidY) < 0.022 {
+                return a.globalMinX < b.globalMinX
+            }
+            return a.globalMidY < b.globalMidY
+        }
+
+        let primary = sorted[0]
+        var lineParts = [primary]
+        for item in sorted.dropFirst() {
+            let sameRow = abs(item.globalMidY - primary.globalMidY) < 0.022
+            let lastMaxX = lineParts.last!.globalRect.maxX
+            let closeRight = item.globalMinX >= lastMaxX - 0.01 && (item.globalMinX - lastMaxX) < 0.06
+            if sameRow && closeRight {
+                lineParts.append(item)
+            }
+        }
+
+        let joined = lineParts.map(\.text).joined(separator: " ")
+        let cleaned = cleanPeerTitle(joined)
+        guard !cleaned.title.isEmpty else {
+            return ("", false, nil)
+        }
+
+        let inferredMinX: CGFloat? = isStandalone ? 0.0 : max(0.17, min(0.42, primary.globalMinX - 0.018))
+        return (cleaned.title, cleaned.isGroup, inferredMinX)
+    }
     /// 识别并过滤微信时间分隔条与系统提示条
     public static func isTimestampOrSystemNotice(_ rawText: String, centeredX: Bool = false) -> Bool {
         let s = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -341,10 +412,12 @@ public enum ChatParser {
         return bubbles.compactMap { b in
             let joined = b.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !joined.isEmpty else { return nil }
+            let clipped = b.rect.minY < 0.025 || b.rect.maxY > 0.975
             return ChatMessage(
                 sender: b.sender,
                 senderName: b.sender == .customer ? (b.senderName ?? (isGroup ? nil : (peerName.isEmpty ? nil : peerName))) : nil,
-                text: joined
+                text: joined,
+                isEdgeClipped: clipped
             )
         }
     }
