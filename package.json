@@ -19,7 +19,8 @@
     "desktop:publish": "tsx --conditions=react-server scripts/desktop-publish.mts",
     "job:pool-recycle": "tsx --conditions=react-server scripts/pool-recycle.mts",
     "worker": "tsx --conditions=react-server scripts/worker.mts",
-    "matrix-runner": "tsx scripts/matrix-runner.mts"
+    "matrix-runner": "tsx scripts/matrix-runner.mts",
+    "copilot:mac": "bash wechat-copilot/mac/scripts/build-app.sh --install --open"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.3.0",

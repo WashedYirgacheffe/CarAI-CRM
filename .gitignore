@@ -49,3 +49,7 @@ next-env.d.ts
 
 # 本地上传文件
 /storage
+
+# 微信悬浮窗插件构建产物
+/wechat-copilot/mac/.build
+/wechat-copilot/mac/dist
