@@ -18,7 +18,7 @@ import {
 } from "@/lib/wa-autopilot";
 import { AutopilotClient, type AutopilotPageData } from "./autopilot-client";
 
-export const metadata: Metadata = { title: "WhatsApp AI 全自动托管" };
+export const metadata: Metadata = { title: "WhatsApp AI 托管" };
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000);
 
@@ -37,13 +37,13 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
   if (!account) {
     return (
       <>
-        <PageHeader title="WhatsApp AI 全自动托管" description="自主学习你的真实沟通口吻，自动接待客户、查库答复、建待办写跟进并定时推送总结" />
+        <PageHeader title="WhatsApp AI 托管" description="学习你的真实聊天口吻，自动接待客户、创建待办并定时总结" />
         <div className="mx-auto mt-8 max-w-md surface px-8 pt-6 pb-9 text-center">
           <SkyGlow surface="--raised" className="mx-auto h-28 w-52" />
-          <p className="font-brand text-lg font-medium">还没有绑定 WhatsApp 账号</p>
-          <p className="mt-1.5 text-sm text-muted-foreground">请先绑定你的 WhatsApp，再开启 AI 真实口吻学习与全自动托管。</p>
+          <p className="font-brand text-lg font-medium">先绑定 WhatsApp 账号</p>
+          <p className="mt-1.5 text-sm text-muted-foreground">绑定后可学习你的历史真实回复风格，并按自定义流程自动接待客户。</p>
           <Button asChild className="mt-5">
-            <Link href="/settings/whatsapp">前往绑定 WhatsApp</Link>
+            <Link href="/settings/whatsapp">前往绑定</Link>
           </Button>
         </div>
       </>
@@ -65,7 +65,7 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
   const db = tenantDb(user.tenantId);
   const since24h = hoursAgo(24);
 
-  const [statuses, tagCustomers, chats, runs, digests, recentRuns24h] = await Promise.all([
+  const [statuses, tagCustomers, chats, runs, digests, escalated24h] = await Promise.all([
     db.customerStatus.findMany({ orderBy: { sort: "asc" }, select: { id: true, name: true } }),
     db.customer.findMany({
       where: { tags: { isEmpty: false } },
@@ -80,8 +80,6 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
         id: true,
         name: true,
         phone: true,
-        autopilotMode: true,
-        autopilotPausedUntil: true,
         customer: { select: { id: true, name: true, grade: true } },
       },
     }),
@@ -99,9 +97,8 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
       orderBy: { dateKey: "desc" },
       take: 30,
     }),
-    prisma.waAutopilotRun.findMany({
-      where: { configId: config.id, createdAt: { gte: since24h }, kind: { in: ["reply", "followup"] } },
-      select: { status: true, escalated: true, actionsTaken: true },
+    prisma.waAutopilotRun.count({
+      where: { configId: config.id, createdAt: { gte: since24h }, escalated: true },
     }),
   ]);
 
@@ -110,37 +107,15 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
     for (const t of c.tags) tagSet.add(t);
   }
 
-  let todayReplies = 0;
-  let todayTodos = 0;
-  let todayFollowups = 0;
-  let todayEscalated = 0;
-  let todayLabPushes = 0;
-  for (const r of recentRuns24h) {
-    if (r.escalated) todayEscalated++;
-    const acts = (Array.isArray(r.actionsTaken) ? r.actionsTaken : []) as ActionTakenRecord[];
-    for (const a of acts) {
-      if (a.type === "send_wa_reply") todayReplies++;
-      if (a.type === "create_task") todayTodos++;
-      if (a.type === "create_followup") todayFollowups++;
-      if (a.lab) todayLabPushes++;
-    }
-  }
-
   const data: AutopilotPageData = {
     aiReady: aiConfigured(),
     tz: user.timezone,
+    escalated24h,
     account: {
       id: account.id,
       status: account.status,
       phone: account.phone,
       name: account.name,
-    },
-    stats24h: {
-      replies: todayReplies,
-      todos: todayTodos,
-      followups: todayFollowups,
-      escalated: todayEscalated,
-      labPushes: todayLabPushes,
     },
     config: {
       id: config.id,
@@ -158,7 +133,6 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
       followUpQuietMin: config.followUpQuietMin,
       dailyDigestEnabled: config.dailyDigestEnabled,
       dailyDigestTime: config.dailyDigestTime,
-      dailyDigestLastDate: config.dailyDigestLastDate,
       customSystemPrompt: config.customSystemPrompt ?? "",
       labAutoPushEnabled: config.labAutoPushEnabled,
       labRiskAcceptedAt: config.labRiskAcceptedAt?.toISOString() ?? null,
@@ -198,8 +172,6 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
       id: c.id,
       name: c.name || (c.phone ? `+${c.phone}` : "未知号码"),
       phone: c.phone,
-      autopilotMode: c.autopilotMode,
-      pausedUntil: c.autopilotPausedUntil?.toISOString() ?? null,
       customer: c.customer ? { id: c.customer.id, name: c.customer.name, grade: c.customer.grade } : null,
     })),
     runs: runs.map((r) => ({
@@ -245,11 +217,11 @@ export default async function WhatsappAutopilotPage({ searchParams }: PageProps<
   return (
     <>
       <PageHeader
-        title="WhatsApp AI 全自动托管"
-        description="自主学习你手动发送的真实口吻（自动过滤系统与 AI 内容），按接待流程查库答复、自动建待办写跟进并定时推送总结"
+        title="WhatsApp AI 托管"
+        description="学习你的真实口吻，按流程查库答复、自动建待办写跟进并定时总结"
         actions={
           <Button asChild size="sm" variant="outline">
-            <Link href="/whatsapp">返回 WhatsApp 会话</Link>
+            <Link href="/whatsapp">打开 WhatsApp</Link>
           </Button>
         }
       />
