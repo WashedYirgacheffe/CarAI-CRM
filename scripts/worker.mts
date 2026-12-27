@@ -14,6 +14,12 @@ import { runSocialWatch } from "@/server/social";
 import { remindOverduePayments } from "@/server/receivables";
 import { pushDueTaskNotifications } from "@/server/notifications";
 import { reconcileWhatsapp, refreshWaAvatars, shutdownWhatsapp } from "@/server/whatsapp/runtime.mjs";
+import {
+  runWaAutopilot,
+  runWaAutopilotAutoLearn,
+  runWaAutopilotDailyDigests,
+  runWaAutopilotFollowups,
+} from "@/server/whatsapp/autopilot";
 
 const MAIL_EVERY = Number(process.env.MAIL_SYNC_MINUTES || 3) * 60_000;
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
@@ -156,6 +162,10 @@ const timers = [
   every(30_000, "mail", syncMail),
   every(30_000, "ai", analyzeNewMail),
   every(3_000, "wa", reconcileWhatsapp),
+  every(5_000, "wa-autopilot", () => runWaAutopilot(log)),
+  every(5 * 60_000, "wa-autopilot-followup", () => runWaAutopilotFollowups(log)),
+  every(60_000, "wa-autopilot-digest", () => runWaAutopilotDailyDigests(log)),
+  every(6 * 60 * 60_000, "wa-autopilot-learn", () => runWaAutopilotAutoLearn(log)),
   every(20_000, "wa-avatar", refreshWaAvatars),
   every(60 * 60_000, "pool", recycle),
   every(60 * 60_000, "maintenance", maintenance),

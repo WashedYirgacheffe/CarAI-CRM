@@ -27,7 +27,7 @@ import { ContextActions, DropdownActions, type MenuEntry } from "@/components/cr
 import { ActionSheet, SwipeRow } from "@/components/crm/swipe-row";
 import { runAction } from "@/hooks/use-action-form";
 import { cn } from "@/lib/utils";
-import { chatOpAction, unlinkChatAction } from "./actions";
+import { chatOpAction, setChatAutopilotAction, unlinkChatAction } from "./actions";
 import { LinkChatDialog } from "./link-chat";
 
 export type ChatRow = {
@@ -44,6 +44,7 @@ export type ChatRow = {
   unread: number;
   pinned: boolean;
   archived: boolean;
+  autopilotMode?: string;
   customer: { id: string; name: string } | null;
 };
 
@@ -93,6 +94,13 @@ export function ChatListItem({ c, backHref, ai }: { c: ChatRow; backHref: string
       },
     },
     { label: "客户详情", icon: Building2, hidden: !c.customer, onSelect: () => c.customer && router.push(`/customers/${c.customer.id}`) },
+    "sep",
+    {
+      label: c.autopilotMode === "off" ? "恢复此会话 AI 托管" : "关闭此会话 AI 托管",
+      icon: Bot,
+      hidden: !ai,
+      onSelect: () => void runAction(setChatAutopilotAction(c.id, c.autopilotMode === "off" ? "inherit" : "off")),
+    },
   ];
 
   const chatAi = [{ label: "AI 总结这段对话", message: "读一下这个 WhatsApp 对话：总结聊到哪了、对方在等我什么，再起草下一条回复" }];

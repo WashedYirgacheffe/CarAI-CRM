@@ -89,7 +89,7 @@ export async function runAiActionAction(kind: string, raw: Record<string, string
   const p = Object.fromEntries(Object.entries(raw ?? {}).map(([k, v]) => [k, typeof v === "string" ? v : String(v ?? "")]));
   switch (kind) {
     case "send_whatsapp":
-      return out(await sendWaMessageAction(p.chatId, p.text), "已发送，几秒内送达");
+      return out(await sendWaMessageAction(p.chatId, p.text, null, "ai_assistant"), "已发送，几秒内送达");
     case "send_email": {
       const fd = form(p, ["accountId", "to", "subject", "text"]);
       for (const id of ids(p.fileIds)) fd.append("fileIds", id);

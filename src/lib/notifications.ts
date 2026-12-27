@@ -7,6 +7,8 @@ export type NotificationTypeKey =
   | "payment_overdue"
   | "pool_warn"
   | "matrix_drop"
+  | "autopilot_digest"
+  | "autopilot_escalation"
   | "system";
 
 export const NOTIFICATION_TYPES: Record<string, { label: string; color: "emerald" | "amber" | "violet" | "rose" | "blue" | "slate" }> = {
@@ -16,6 +18,8 @@ export const NOTIFICATION_TYPES: Record<string, { label: string; color: "emerald
   payment_overdue: { label: "逾期催款", color: "rose" },
   pool_warn: { label: "公海预警", color: "amber" },
   matrix_drop: { label: "账号掉线", color: "rose" },
+  autopilot_digest: { label: "AI 托管日报", color: "emerald" },
+  autopilot_escalation: { label: "AI 托管转人工", color: "rose" },
   system: { label: "系统通知", color: "blue" },
 };
 

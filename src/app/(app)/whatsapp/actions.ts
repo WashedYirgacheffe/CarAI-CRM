@@ -18,6 +18,7 @@ import { REMINDER_KINDS, TIME_PRESETS, presetDate, type TimePreset } from "@/lib
 import { formShareUrl, productShareUrl, quotationShareUrl } from "@/server/share";
 import { productPayload } from "@/server/share-track";
 import { MIME_OF } from "@/server/uploads";
+import type { AutopilotChatMode, WaSendSource } from "@/lib/wa-autopilot";
 
 const denied = (message = "没有操作权限"): ActionState => ({ ok: false, message });
 
@@ -76,6 +77,7 @@ type Outgoing = {
   mediaName?: string | null;
   mediaSize?: number | null;
   quotedId?: string | null;
+  sendSource?: WaSendSource;
 };
 
 /** 写入待发队列（worker 几秒内发出），并更新会话列表上的最后一条 */
@@ -89,8 +91,22 @@ async function queueMessage(user: CurrentUser, chat: { id: string; accountId: st
   }
   const now = new Date();
   const type = m.type ?? "text";
+  const sendSource: WaSendSource = m.sendSource ?? "crm_manual";
   const preview =
     type === "text" ? m.body : `${{ image: "[图片]", video: "[视频]", audio: "[语音]" }[type] ?? `[文件] ${m.mediaName ?? ""}`} ${m.body}`.trim();
+
+  // 业务员自己在 CRM 手动发消息时，同步触发 AI 全托管的「人工介入暂停期」
+  let autopilotPausedUntil: Date | undefined;
+  if (sendSource === "crm_manual" || sendSource === "manual") {
+    const apCfg = await prisma.waAutopilotConfig.findUnique({
+      where: { accountId: chat.accountId },
+      select: { enabled: true, humanTakeoverPauseMin: true },
+    });
+    if (apCfg?.enabled && apCfg.humanTakeoverPauseMin > 0) {
+      autopilotPausedUntil = new Date(now.getTime() + apCfg.humanTakeoverPauseMin * 60_000);
+    }
+  }
+
   await prisma.$transaction([
     prisma.waMessage.create({
       data: {
@@ -107,12 +123,20 @@ async function queueMessage(user: CurrentUser, chat: { id: string; accountId: st
         quotedId,
         status: "QUEUED",
         sentById: user.id,
+        sendSource,
         timestamp: now,
       },
     }),
     prisma.waChat.update({
       where: { id: chat.id },
-      data: { lastMessageAt: now, lastText: preview.slice(0, 200), lastFromMe: true, unread: 0, archived: false },
+      data: {
+        lastMessageAt: now,
+        lastText: preview.slice(0, 200),
+        lastFromMe: true,
+        unread: 0,
+        archived: false,
+        ...(autopilotPausedUntil ? { autopilotPausedUntil } : {}),
+      },
     }),
   ]);
   revalidatePath("/whatsapp", "layout");
@@ -120,7 +144,12 @@ async function queueMessage(user: CurrentUser, chat: { id: string; accountId: st
 }
 
 /** 发消息：写入待发队列，worker 几秒内发出 */
-export async function sendWaMessageAction(chatId: string, body: string, quotedId?: string | null): Promise<ActionState> {
+export async function sendWaMessageAction(
+  chatId: string,
+  body: string,
+  quotedId?: string | null,
+  sendSource: WaSendSource = "crm_manual",
+): Promise<ActionState> {
   const user = await waUser();
   if (!user) return denied();
   const text = body.trim();
@@ -128,7 +157,7 @@ export async function sendWaMessageAction(chatId: string, body: string, quotedId
   if (text.length > 4000) return denied("消息太长了（最多 4000 字）");
   const chat = await ownChat(user, chatId);
   if (!chat) return denied("会话不存在");
-  return queueMessage(user, chat, { body: text, quotedId });
+  return queueMessage(user, chat, { body: text, quotedId, sendSource });
 }
 
 /** 发图片 / 视频 / 文件：文件先经 /api/upload/wa 上传，这里只排队 */
@@ -137,6 +166,7 @@ export async function sendWaMediaAction(
   file: { key: string; mime: string; name: string; size: number },
   caption: string,
   quotedId?: string | null,
+  sendSource: WaSendSource = "crm_manual",
 ): Promise<ActionState> {
   const user = await waUser();
   if (!user) return denied();
@@ -152,6 +182,7 @@ export async function sendWaMediaAction(
     mediaName: file.name.slice(0, 200),
     mediaSize: file.size,
     quotedId,
+    sendSource,
   });
 }
 
@@ -167,7 +198,7 @@ export async function sendCrmFileAction(chatId: string, fileId: string, caption:
   const ext = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1]?.toLowerCase() || "bin";
   const key = `${user.tenantId}/wa/out-${Date.now().toString(36)}${randomBytes(6).toString("hex")}.${ext}`;
   await putObject(key, await readFileBuffer(file.key), { contentType: file.mime });
-  return sendWaMediaAction(chatId, { key, mime: file.mime, name: file.name, size: file.size }, caption);
+  return sendWaMediaAction(chatId, { key, mime: file.mime, name: file.name, size: file.size }, caption, null, "system");
 }
 
 /** 图片按图片发（对方直接看到），视频、语音同理，其他一律按文件发 */
@@ -346,7 +377,7 @@ export async function forwardWaMessageAction(id: string, chatIds: string[]): Pro
       ? { type: m.type, mediaKey: m.mediaKey, mediaMime: m.mediaMime ?? undefined, mediaName: m.mediaName, mediaSize: m.mediaSize }
       : {};
     const body = m.mediaKey ? m.body.replace(/^\[(图片|视频|语音|表情|文件)\][^\n]*\n?/, "").trim() : m.body;
-    const r = await queueMessage(user, chat, { body, ...media });
+    const r = await queueMessage(user, chat, { body, sendSource: "system", ...media });
     if (!r.ok) return r;
     n++;
   }
@@ -473,9 +504,9 @@ export async function sendProductAction(chatId: string, productId: string, withP
   const key = /^\/api\/files\/(.+)$/.exec(p.imageUrl ?? "")?.[1];
   const ext = key?.split(".").pop() ?? "";
   if (key && key.startsWith(`${user.tenantId}/`) && ["jpg", "png", "webp"].includes(ext)) {
-    return queueMessage(user, chat, { body, type: "image", mediaKey: key, mediaMime: MIME_OF[ext], mediaName: `${p.sku}.${ext}` });
+    return queueMessage(user, chat, { body, type: "image", mediaKey: key, mediaMime: MIME_OF[ext], mediaName: `${p.sku}.${ext}`, sendSource: "system" });
   }
-  return queueMessage(user, chat, { body });
+  return queueMessage(user, chat, { body, sendSource: "system" });
 }
 
 /** 发报价单：在线查看链接（客户打开会记一条动态），草稿 / 已批准的报价单标为已发送 */
@@ -502,7 +533,7 @@ export async function sendQuotationAction(chatId: string, quotationId: string): 
     `Total: ${formatMoney(q.total.toString(), q.currency)}${q.tradeTerm ? ` ${q.tradeTerm}${q.port ? ` ${q.port}` : ""}` : ""}`,
     "Any questions, just let me know.",
   ].join("\n");
-  const r = await queueMessage(user, chat, { body });
+  const r = await queueMessage(user, chat, { body, sendSource: "system" });
   if (r.ok && (q.status === "DRAFT" || q.status === "APPROVED")) await prisma.quotation.update({ where: { id: q.id }, data: { status: "SENT" } });
   return r.ok ? { ok: true, message: `已发送报价单 ${q.no}` } : r;
 }
@@ -517,8 +548,39 @@ export async function sendFormAction(chatId: string, kind: "inquiry" | "shipping
     kind === "inquiry"
       ? `To quote you accurately, could you fill in this short inquiry form? It only takes a minute:\n${formShareUrl("inquiry", chat.id)}`
       : `Please confirm the consignee / shipping details here so we can prepare the documents:\n${formShareUrl("shipping", chat.id)}`;
-  const r = await queueMessage(user, chat, { body });
+  const r = await queueMessage(user, chat, { body, sendSource: "system" });
   return r.ok ? { ok: true, message: kind === "inquiry" ? "已发送询价表单" : "已发送收货信息表单" } : r;
+}
+
+/** 单个会话覆盖 AI 全自动托管模式（inherit 跟随全局规则 / on 强制托管 / off 强制关闭） */
+export async function setChatAutopilotAction(chatId: string, mode: AutopilotChatMode): Promise<ActionState> {
+  const user = await waUser();
+  if (!user) return denied();
+  const chat = await ownChat(user, chatId);
+  if (!chat) return denied("会话不存在");
+  if (!["inherit", "on", "off"].includes(mode)) return denied("无效托管模式");
+  await prisma.waChat.update({
+    where: { id: chat.id },
+    data: {
+      autopilotMode: mode,
+      ...(mode === "on" ? { autopilotPausedUntil: null } : {}),
+    },
+  });
+  revalidatePath("/whatsapp", "layout");
+  revalidatePath("/settings/whatsapp-autopilot");
+  const label = { inherit: "已恢复跟随托管范围规则", on: "已为此会话开启 AI 托管", off: "已在此会话关闭 AI 托管" }[mode];
+  return { ok: true, message: label };
+}
+
+/** 解除单会话的人工介入暂停保护期，立即恢复 AI 托管 */
+export async function resumeChatAutopilotAction(chatId: string): Promise<ActionState> {
+  const user = await waUser();
+  if (!user) return denied();
+  const chat = await ownChat(user, chatId);
+  if (!chat) return denied("会话不存在");
+  await prisma.waChat.update({ where: { id: chat.id }, data: { autopilotPausedUntil: null } });
+  revalidatePath("/whatsapp", "layout");
+  return { ok: true, message: "已立即恢复此会话的 AI 托管" };
 }
 
 // ── 右侧面板：AI 跟进 ──

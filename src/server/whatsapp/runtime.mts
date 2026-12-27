@@ -429,6 +429,7 @@ async function storeIncoming(sock: WASocket, accountId: string, msg: WAMessage, 
         type: c.type,
         body: c.body.slice(0, 20_000),
         status: fromMe ? "SENT" : "RECEIVED",
+        sendSource: "manual",
         quotedId: quoted?.id ?? null,
         timestamp: ts,
       },
@@ -437,6 +438,17 @@ async function storeIncoming(sock: WASocket, accountId: string, msg: WAMessage, 
     return false; // 并发重复
   }
   const newer = !chat.lastMessageAt || chat.lastMessageAt <= ts;
+  // 业务员在手机端亲自回复客户时，按托管配置自动进入「人工介入暂停期」，避免 AI 抢话撞车
+  let autopilotPausedUntil: Date | undefined;
+  if (fromMe && live) {
+    const apCfg = await prisma.waAutopilotConfig.findUnique({
+      where: { accountId },
+      select: { enabled: true, humanTakeoverPauseMin: true },
+    });
+    if (apCfg?.enabled && apCfg.humanTakeoverPauseMin > 0) {
+      autopilotPausedUntil = new Date(Date.now() + apCfg.humanTakeoverPauseMin * 60_000);
+    }
+  }
   await prisma.waChat.update({
     where: { id: chat.id },
     data: {
@@ -444,6 +456,7 @@ async function storeIncoming(sock: WASocket, accountId: string, msg: WAMessage, 
       ...(!fromMe && live ? { unread: { increment: 1 }, archived: false } : {}),
       ...(!chat.name && (savedName || (!fromMe && msg.pushName)) ? { name: savedName || msg.pushName } : {}),
       ...(phone && !chat.phone ? { phone } : {}),
+      ...(autopilotPausedUntil ? { autopilotPausedUntil } : {}),
     },
   });
   if (fromMe && chat.customerId) await logOutgoing(account.tenantId, chat.customerId, account.userId, c.body, ts);

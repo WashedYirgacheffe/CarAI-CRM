@@ -3,7 +3,7 @@ import { waMediaOf } from "@/components/crm/wa-media";
 import { can, type CurrentUser } from "@/server/auth";
 import { getCustomerForUser } from "@/server/customers";
 import { docScopeWhere } from "@/server/documents";
-import { tenantDb } from "@/server/db";
+import { prisma, tenantDb } from "@/server/db";
 import { countryName } from "@/lib/crm";
 
 const avatarSrc = (id: string, key: string | null, at: Date | null) => (key ? `/api/whatsapp/avatar/${id}?v=${at?.getTime() ?? 0}` : null);
@@ -25,7 +25,7 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
   const customerId = customerAccess ? chat.customerId : null;
   const visibleCustomer = customerAccess ? chat.customer : null;
   const canViewQuotation = can(user, "quotation.view");
-  const [messages, media, msgCount, starred, firstMsg, tasks, activities, quotations, files] = await Promise.all([
+  const [messages, media, msgCount, starred, firstMsg, tasks, activities, quotations, files, apConfig] = await Promise.all([
     db.waMessage.findMany({ where: { chatId: chat.id, ...visible }, orderBy: { timestamp: "desc" }, take: 300 }).then((r) => r.reverse()),
     db.waMessage.findMany({
       where: { chatId: chat.id, ...visible, mediaKey: { not: null }, type: { in: ["image", "video"] } },
@@ -67,6 +67,7 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
           select: { id: true, name: true, mime: true, size: true, category: true, createdAt: true },
         })
       : Promise.resolve([]),
+    prisma.waAutopilotConfig.findUnique({ where: { accountId }, select: { enabled: true } }),
   ]);
   const quotedIds = [...new Set(messages.map((m) => m.quotedId).filter((x): x is string => !!x))];
   const quotedRows = quotedIds.length
@@ -83,6 +84,9 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
       avatar: avatarSrc(chat.id, chat.avatarKey, chat.avatarAt),
       pinned: !!chat.pinnedAt,
       archived: chat.archived,
+      autopilotEnabled: !!apConfig?.enabled,
+      autopilotMode: chat.autopilotMode,
+      autopilotPaused: Boolean(chat.autopilotPausedUntil && chat.autopilotPausedUntil > new Date()),
       customer: visibleCustomer ? { id: visibleCustomer.id, name: visibleCustomer.name } : null,
     },
     messages: messages.map((m) => {
@@ -95,6 +99,8 @@ export async function loadChatView(user: CurrentUser, accountId: string, chatId:
         media: waMediaOf(m),
         status: m.status,
         error: m.error,
+        sendSource: m.sendSource,
+        autopilotRunId: m.autopilotRunId,
         timestamp: m.timestamp.toISOString(),
         starred: m.starred,
         translation: m.fromMe ? null : m.translation,
