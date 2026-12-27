@@ -288,12 +288,21 @@ public enum ChatParser {
                 let lineH = max(0.016, min(prev.lastLineHeight, line.rect.height))
                 let sameSender = prev.sender == line.sender
 
-                // 群聊小字昵称与下方客户气泡的识别
-                if isGroup && prev.sender == .customer && line.sender == .customer &&
-                    prev.lines.count == 1 && prev.lines[0].count <= 24 &&
-                    prev.lastLineHeight < line.rect.height * 0.88 &&
-                    verticalGap >= 0 && verticalGap < lineH * 1.4
-                {
+                // 群聊小字昵称与下方客户气泡的精准识别（含微信 4.2 灰底小号昵称行）
+                let looksLikeGroupSpeakerLabel: Bool = {
+                    guard isGroup, prev.sender == .customer, line.sender == .customer else { return false }
+                    guard prev.lines.count == 1, prev.senderName == nil else { return false }
+                    let label = prev.lines[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !label.isEmpty, label.count <= 26 else { return false }
+                    let hasSentenceEnd = label.contains("。") || label.contains("？") || label.contains("！") || label.contains("?") || label.contains("!")
+                    guard !hasSentenceEnd else { return false }
+                    let heightMatches = prev.lastLineHeight <= line.rect.height * 0.96
+                    let gapMatches = verticalGap >= -0.004 && verticalGap < max(lineH * 1.9, 0.042)
+                    let leftAligned = abs(prev.rect.minX - line.rect.minX) < 0.14
+                    return heightMatches && gapMatches && leftAligned
+                }()
+
+                if looksLikeGroupSpeakerLabel {
                     bubbles[bubbles.count - 1].senderName = prev.lines[0]
                     bubbles[bubbles.count - 1].lines = [line.text]
                     bubbles[bubbles.count - 1].rect = line.rect

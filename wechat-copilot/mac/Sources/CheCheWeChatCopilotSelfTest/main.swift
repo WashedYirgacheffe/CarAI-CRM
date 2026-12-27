@@ -117,5 +117,47 @@ if let parsed = try? AISuggestionClient.parseDirectOpenAIResponse(Data(sampleOpe
     check(false, "parses fenced JSON from OpenAI-compatible response")
 }
 
+// 8. Long-term persistent ConversationMemoryStore: overlap stitching, scroll-up prepend, disk reload
+let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cheche-mem-test-\(UUID().uuidString)", isDirectory: true)
+defer { try? FileManager.default.removeItem(at: tmpDir) }
+let store = ConversationMemoryStore(directory: tmpDir)
+
+let page1 = [
+    ChatMessage(sender: .customer, senderName: "张总", text: "这批 500 套阀件能下周交货吗"),
+    ChatMessage(sender: .me, text: "正在跟工厂核对排产"),
+    ChatMessage(sender: .customer, senderName: "王工", text: "图纸已经发邮箱了，请确认 M12 接口"),
+]
+let r1 = store.ingest(peerName: "德国项目群", isGroup: true, visibleMessages: page1)
+check(r1.conversation.messages.count == 3 && r1.addedCount == 3, "seeds initial group chat timeline")
+
+// Screen scrolls down: overlaps last 2 messages + adds 2 new ones (with slight OCR jitter)
+let page2 = [
+    ChatMessage(sender: .me, text: "正在跟工厂核对排产"),
+    ChatMessage(sender: .customer, senderName: "王工", text: "图纸已经发邮箱了, 请确认 M12 接口"),
+    ChatMessage(sender: .customer, senderName: "Alex", text: "Also please share FOB Shenzhen unit price."),
+    ChatMessage(sender: .me, text: "收到，下午 3 点前出正式报价"),
+]
+let r2 = store.ingest(peerName: "德国项目群", isGroup: true, visibleMessages: page2)
+check(r2.conversation.messages.count == 5 && r2.addedCount == 2, "stitches forward overlap with fuzzy OCR jitter tolerance")
+
+// User scrolls UP to load earlier history before page1
+let earlierPage = [
+    ChatMessage(sender: .customer, senderName: "张总", text: "大家早上好，今天对齐一下德国订单"),
+    ChatMessage(sender: .customer, senderName: "张总", text: "这批 500 套阀件能下周交货吗"),
+    ChatMessage(sender: .me, text: "正在跟工厂核对排产"),
+]
+let r3 = store.ingest(peerName: "德国项目群", isGroup: true, visibleMessages: earlierPage)
+check(r3.conversation.messages.count == 6 && r3.prependedCount == 1 && r3.conversation.messages.first?.text.contains("德国订单") == true, "prepends older group messages when user scrolls up")
+
+// Re-viewing already stored window produces zero duplicates
+let r4 = store.ingest(peerName: "德国项目群", isGroup: true, visibleMessages: page1)
+check(r4.conversation.messages.count == 6 && r4.addedCount == 0 && r4.prependedCount == 0, "does not duplicate messages when re-viewing earlier window")
+
+// Rolling summary persists across fresh store reload (simulating app restart)
+store.updateRollingSummary(peerName: "德国项目群", summary: "张总催 500 套阀件下周交期；王工已发 M12 图纸；Alex 询 FOB 深圳单价。")
+let reloadedStore = ConversationMemoryStore(directory: tmpDir)
+let loaded = reloadedStore.load(peerName: "德国项目群")
+check(loaded?.messages.count == 6 && loaded?.rollingSummary.contains("M12") == true, "persists full group timeline and rolling summary across restarts")
+
 print("Summary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

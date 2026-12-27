@@ -35,6 +35,7 @@ public final class AISuggestionClient: Sendable {
     public func suggest(
         settings: SettingsSnapshot,
         context: CapturedChatContext,
+        conversationSummary: String? = nil,
         instruction: String? = nil,
         tone: ReplyTone? = nil,
         replyLanguage: ReplyLanguageOption? = nil
@@ -47,6 +48,7 @@ public final class AISuggestionClient: Sendable {
             return try await suggestViaCRM(
                 settings: settings,
                 context: context,
+                conversationSummary: conversationSummary,
                 instruction: instruction,
                 tone: useTone,
                 replyLanguage: useLang
@@ -55,6 +57,7 @@ public final class AISuggestionClient: Sendable {
             return try await suggestViaDirectAI(
                 settings: settings,
                 context: context,
+                conversationSummary: conversationSummary,
                 instruction: instruction,
                 tone: useTone,
                 replyLanguage: useLang
@@ -143,7 +146,7 @@ public final class AISuggestionClient: Sendable {
             ArchiveBody(
                 peerName: context.peerName.isEmpty ? "微信联系人" : context.peerName,
                 isGroup: context.isGroup,
-                messages: Array(context.messages.suffix(30))
+                messages: Array(context.messages.suffix(120))
             )
         )
 
@@ -160,6 +163,7 @@ public final class AISuggestionClient: Sendable {
     private func suggestViaCRM(
         settings: SettingsSnapshot,
         context: CapturedChatContext,
+        conversationSummary: String?,
         instruction: String?,
         tone: ReplyTone,
         replyLanguage: ReplyLanguageOption
@@ -174,7 +178,8 @@ public final class AISuggestionClient: Sendable {
         let payload = CopilotSuggestRequest(
             peerName: context.peerName.isEmpty ? nil : context.peerName,
             isGroup: context.isGroup,
-            messages: Array(context.messages.suffix(24)),
+            messages: Array(context.messages.suffix(40)),
+            conversationSummary: conversationSummary?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             instruction: instruction?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             tone: tone,
             replyLanguage: replyLanguage.rawValue,
@@ -199,6 +204,7 @@ public final class AISuggestionClient: Sendable {
                 return try await suggestViaDirectAI(
                     settings: settings,
                     context: context,
+                    conversationSummary: conversationSummary,
                     instruction: instruction,
                     tone: tone,
                     replyLanguage: replyLanguage,
@@ -249,6 +255,7 @@ public final class AISuggestionClient: Sendable {
     private func suggestViaDirectAI(
         settings: SettingsSnapshot,
         context: CapturedChatContext,
+        conversationSummary: String?,
         instruction: String?,
         tone: ReplyTone,
         replyLanguage: ReplyLanguageOption,
@@ -262,7 +269,7 @@ public final class AISuggestionClient: Sendable {
             throw CopilotClientError.invalidURL("大模型接口地址格式不正确")
         }
 
-        let transcript = context.messages.suffix(20).map { msg in
+        let transcript = context.messages.suffix(36).map { msg in
             let who = msg.sender == .me ? "我方" : (msg.senderName ?? "客户")
             return "\(who): \(msg.text)"
         }.joined(separator: "\n")
@@ -288,10 +295,10 @@ public final class AISuggestionClient: Sendable {
         """
 
         let userPrompt = """
-        当前聊天对象：\(context.peerName.isEmpty ? "微信客户" : context.peerName)\(context.isGroup ? "（群聊）" : "")
+        当前聊天对象：\(context.peerName.isEmpty ? "微信客户" : context.peerName)\(context.isGroup ? "（群聊，请注意区分不同发言人）" : "")
         期望语气：\(tone.label)
-        \(extraCrmContext?.isEmpty == false ? "CRM 实时匹配摘要（仅供参考）：\(extraCrmContext!)\n" : "")\(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? "业务员补充意图：\(instruction!)\n" : "")
-        最近聊天记录：
+        \(conversationSummary?.isEmpty == false ? "本会话早期长期记忆摘要：\(conversationSummary!)\n" : "")\(extraCrmContext?.isEmpty == false ? "CRM 实时匹配摘要（仅供参考）：\(extraCrmContext!)\n" : "")\(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? "业务员补充意图：\(instruction!)\n" : "")
+        最近连续聊天记录：
         \(transcript.isEmpty ? "（暂无文字消息，请给出专业破冰开场）" : transcript)
 
         严格按以下 JSON 格式返回：
@@ -299,6 +306,7 @@ public final class AISuggestionClient: Sendable {
           "intent": "询盘 | 询价议价 | 样品打样 | 交期催单 | 物流查询 | 付款确认 | 售后投诉 | 日常沟通",
           "stage": "破冰 | 需求澄清 | 报价谈判 | 促单成交 | 履约售后",
           "summaryZh": "一句简体中文概括对方诉求（40字内）",
+          "memorySummary": "把早期记忆与本轮新对话合并浓缩为 1 段长期备忘（≤160字，保留人名/型号/报价/交期/未决事项）",
           "customerLang": "zh | en | es | other",
           "riskAlert": null,
           "suggestions": [
@@ -355,6 +363,7 @@ public final class AISuggestionClient: Sendable {
             let intent: String?
             let stage: String?
             let summaryZh: String?
+            let memorySummary: String?
             let customerLang: String?
             let riskAlert: String?
             let suggestions: [RawItem]?
@@ -400,6 +409,7 @@ public final class AISuggestionClient: Sendable {
                 riskAlert: inner.riskAlert?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 dataUsed: ["直连大模型"]
             ),
+            memorySummary: inner.memorySummary?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             suggestions: Array(items.prefix(3)),
             generatedAt: ISO8601DateFormatter().string(from: Date())
         )

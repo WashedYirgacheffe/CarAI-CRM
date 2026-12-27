@@ -3,10 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$MAC_DIR/../.." && pwd)"
 APP_NAME="车车微信AI副驾"
 BIN_NAME="CheCheWeChatCopilot"
 BUNDLE_ID="com.caraicrm.wechat-copilot"
-VERSION="0.2.0"
+VERSION="0.3.0"
 
 BUILD_CONFIG="release"
 OPEN_AFTER=0
@@ -40,8 +41,18 @@ mkdir -p "$MACOS_DIR" "$RES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/$BIN_NAME"
 chmod +x "$MACOS_DIR/$BIN_NAME"
 
-# 生成专属应用图标
-if [[ -f "$SCRIPT_DIR/make-icon.swift" ]]; then
+# 直接复用车车外贸 CRM 官方图标素材（public/brand/icon-512.png & desktop/build/icon.icns）
+BRAND_PNG="$REPO_ROOT/public/brand/icon-512.png"
+DESKTOP_ICNS="$REPO_ROOT/desktop/build/icon.icns"
+
+if [[ -f "$BRAND_PNG" ]]; then
+  cp "$BRAND_PNG" "$RES_DIR/carai-mark.png"
+fi
+
+if [[ -f "$DESKTOP_ICNS" ]]; then
+  echo "▶ Copying official CarAI AppIcon.icns..."
+  cp "$DESKTOP_ICNS" "$RES_DIR/AppIcon.icns"
+elif [[ -f "$SCRIPT_DIR/make-icon.swift" ]]; then
   echo "▶ Generating AppIcon.icns..."
   swift "$SCRIPT_DIR/make-icon.swift" "$RES_DIR/AppIcon.icns"
 fi
@@ -70,7 +81,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>$VERSION</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>

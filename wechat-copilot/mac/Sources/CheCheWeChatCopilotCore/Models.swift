@@ -166,6 +166,7 @@ public struct CopilotSuggestResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let customer: CopilotCustomerCard
     public let analysis: CopilotAnalysis
+    public let memorySummary: String?
     public let suggestions: [CopilotSuggestion]
     public let generatedAt: String?
 
@@ -173,12 +174,14 @@ public struct CopilotSuggestResponse: Codable, Equatable, Sendable {
         ok: Bool = true,
         customer: CopilotCustomerCard = CopilotCustomerCard(),
         analysis: CopilotAnalysis = CopilotAnalysis(),
+        memorySummary: String? = nil,
         suggestions: [CopilotSuggestion] = [],
         generatedAt: String? = nil
     ) {
         self.ok = ok
         self.customer = customer
         self.analysis = analysis
+        self.memorySummary = memorySummary
         self.suggestions = suggestions
         self.generatedAt = generatedAt
     }
@@ -189,6 +192,7 @@ public struct CopilotSuggestRequest: Codable, Sendable {
     public let wechatNo: String?
     public let isGroup: Bool?
     public let messages: [ChatMessage]
+    public let conversationSummary: String?
     public let instruction: String?
     public let tone: String
     public let replyLanguage: String
@@ -199,6 +203,7 @@ public struct CopilotSuggestRequest: Codable, Sendable {
         wechatNo: String? = nil,
         isGroup: Bool? = nil,
         messages: [ChatMessage],
+        conversationSummary: String? = nil,
         instruction: String? = nil,
         tone: ReplyTone = .balanced,
         replyLanguage: String = "auto",
@@ -208,6 +213,7 @@ public struct CopilotSuggestRequest: Codable, Sendable {
         self.wechatNo = wechatNo
         self.isGroup = isGroup
         self.messages = messages
+        self.conversationSummary = conversationSummary
         self.instruction = instruction
         self.tone = tone.rawValue
         self.replyLanguage = replyLanguage

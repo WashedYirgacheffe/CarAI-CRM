@@ -102,6 +102,7 @@ async function gatherWechatCopilotContext(params: {
 }): Promise<{
   customerCard: CopilotCustomerCard;
   promptBlock: string;
+  crmHistoryTranscript: string;
   dataUsed: string[];
   toneBlock: string;
   forbiddenWords: string[];
@@ -110,6 +111,7 @@ async function gatherWechatCopilotContext(params: {
   const tz = scope.timezone;
   const dataUsed: string[] = [];
   const sections: string[] = [];
+  let crmHistoryTranscript = "";
 
   const [tenant, wxAccount, autopilotCfg] = await Promise.all([
     prisma.tenant.findUnique({
@@ -153,11 +155,28 @@ async function gatherWechatCopilotContext(params: {
     }
     const existingWxChat = orConds.length
       ? await prisma.wxChat.findFirst({
-          where: { accountId: wxAccount.id, tenantId: scope.tenantId, customerId: { not: null }, OR: orConds },
+          where: { accountId: wxAccount.id, tenantId: scope.tenantId, OR: orConds },
           orderBy: { lastMessageAt: "desc" },
-          select: { customerId: true },
+          select: { id: true, customerId: true },
         })
       : null;
+
+    // 若 CRM 库里已有该微信/群聊的历史归档消息，自动加载近 20 条作为长期历史补充
+    if (existingWxChat) {
+      const dbMsgs = await prisma.wxMessage.findMany({
+        where: { tenantId: scope.tenantId, chatId: existingWxChat.id },
+        orderBy: { timestamp: "desc" },
+        take: 20,
+        select: { fromMe: true, senderName: true, body: true },
+      });
+      if (dbMsgs.length > 0) {
+        crmHistoryTranscript = [...dbMsgs]
+          .reverse()
+          .map((m) => `${m.fromMe ? "我方" : m.senderName || "对方"}: ${clipLine(m.body, 220)}`)
+          .join("\n");
+        dataUsed.push(`CRM 历史聊天 (${dbMsgs.length}条)`);
+      }
+    }
 
     if (existingWxChat?.customerId) {
       customerId = existingWxChat.customerId;
@@ -413,6 +432,7 @@ async function gatherWechatCopilotContext(params: {
   return {
     customerCard,
     promptBlock: sections.join("\n\n"),
+    crmHistoryTranscript,
     dataUsed,
     toneBlock: toneParts.join("\n"),
     forbiddenWords: autopilotCfg?.toneForbiddenWords ?? [],
@@ -423,6 +443,7 @@ type RawAiCopilotJson = {
   intent?: string;
   stage?: string;
   summaryZh?: string;
+  memorySummary?: string | null;
   customerLang?: string;
   riskAlert?: string | null;
   suggestions?: RawCopilotSuggestion[];
@@ -444,7 +465,7 @@ export async function generateWechatCopilotSuggestions(params: {
 
   const { title: cleanPeer, inferredGroup } = cleanWechatPeerTitle(params.input.peerName);
   const isGroup = params.input.isGroup ?? inferredGroup;
-  const messages = params.input.messages.slice(-24);
+  const messages = params.input.messages.slice(-40);
   const chatTexts = messages.map((m) => m.text);
 
   const includeCrm = params.input.includeCrmContext !== false;
@@ -453,11 +474,12 @@ export async function generateWechatCopilotSuggestions(params: {
         scope,
         peerName: cleanPeer,
         wechatNo: params.input.wechatNo,
-        chatTexts: [...chatTexts, params.input.instruction ?? ""].filter(Boolean),
+        chatTexts: [...chatTexts, params.input.conversationSummary ?? "", params.input.instruction ?? ""].filter(Boolean),
       })
     : {
         customerCard: { matched: false } as CopilotCustomerCard,
         promptBlock: "",
+        crmHistoryTranscript: "",
         dataUsed: [] as string[],
         toneBlock: "",
         forbiddenWords: [] as string[],
@@ -501,9 +523,15 @@ export async function generateWechatCopilotSuggestions(params: {
     .join("\n");
 
   const userPrompt = [
-    `当前微信会话对象：${cleanPeer || "未知联系人"}${isGroup ? "（群聊）" : "（单聊）"}`,
-    crmCtx.promptBlock ? `===== CRM 实时关联数据 =====\n${clip(crmCtx.promptBlock, 6500)}` : "",
-    `===== 当前微信聊天上下文（按时间从旧到新） =====\n${clip(transcript, 4500)}`,
+    `当前微信会话对象：${cleanPeer || "未知联系人"}${isGroup ? "（群聊，请注意区分不同发言人角色与诉求）" : "（单聊）"}`,
+    crmCtx.promptBlock ? `===== CRM 实时关联数据 =====\n${clip(crmCtx.promptBlock, 6000)}` : "",
+    params.input.conversationSummary?.trim()
+      ? `===== 本会话早期长期记忆摘要（跨屏沉淀，请与最新对话结合理解） =====\n${clip(params.input.conversationSummary, 1600)}`
+      : "",
+    crmCtx.crmHistoryTranscript
+      ? `===== CRM 历史已归档微信记录（参考背景） =====\n${clip(crmCtx.crmHistoryTranscript, 2200)}`
+      : "",
+    `===== 当前微信连续上下文（含已保存的历史拼接，按时间从旧到新） =====\n${clip(transcript, 6000)}`,
     params.input.instruction?.trim()
       ? `===== 业务员本轮特别要求 / 回复要点（优先满足） =====\n${params.input.instruction.trim()}`
       : "",
@@ -512,6 +540,7 @@ export async function generateWechatCopilotSuggestions(params: {
   "intent": "询盘 | 询价议价 | 样品打样 | 交期催单 | 物流查询 | 付款确认 | 售后投诉 | 日常沟通 | 其他",
   "stage": "破冰 | 需求澄清 | 报价谈判 | 促单成交 | 履约售后",
   "summaryZh": "用简体中文 1 句话概括当前对话焦点或对方最新诉求（不超过 45 字）",
+  "memorySummary": "把早期记忆与本轮新对话合并浓缩为 1 段长期备忘（简体中文，≤160字，保留关键人名/型号/数量/报价/约定交期/未决事项，便于群聊或数天后无缝衔接）",
   "customerLang": "zh | en | es | fr | de | ar | ru | ja | ko | other",
   "riskAlert": "仅当涉及压价红线/改收款账号/索赔投诉/高风险承诺时给一句简短中文警示，否则为 null",
   "suggestions": [
@@ -545,7 +574,7 @@ export async function generateWechatCopilotSuggestions(params: {
   const raw = await aiJson<RawAiCopilotJson>({
     system: systemPrompt,
     messages: [{ role: "user", content: userPrompt }],
-    maxTokens: 1800,
+    maxTokens: 2000,
     temperature: 0.4,
     timeoutMs: 35_000,
   });
@@ -554,6 +583,10 @@ export async function generateWechatCopilotSuggestions(params: {
   if (suggestions.length === 0) {
     throw new Error("AI 未生成可用回复建议，请稍后重试");
   }
+
+  const memorySummary = raw.memorySummary && String(raw.memorySummary).trim()
+    ? String(raw.memorySummary).trim().slice(0, 320)
+    : undefined;
 
   return {
     ok: true,
@@ -566,6 +599,7 @@ export async function generateWechatCopilotSuggestions(params: {
       riskAlert: raw.riskAlert && String(raw.riskAlert).trim() ? String(raw.riskAlert).trim().slice(0, 120) : null,
       dataUsed: crmCtx.dataUsed,
     },
+    memorySummary,
     suggestions,
     generatedAt: new Date().toISOString(),
   };

@@ -13,6 +13,7 @@ public final class SettingsStore: ObservableObject {
         static let directModel = "copilot.directModel"
         static let directKeyAccount = "direct_ai_api_key"
         static let autoSuggest = "copilot.autoSuggest"
+        static let autoSyncMemoryToCRM = "copilot.autoSyncMemoryToCRM"
         static let autoEnterOnApply = "copilot.autoEnterOnApply"
         static let restoreClipboard = "copilot.restoreClipboard"
         static let autoHideWhenInactive = "copilot.autoHideWhenInactive"
@@ -45,6 +46,9 @@ public final class SettingsStore: ObservableObject {
     }
     @Published public var autoSuggest: Bool {
         didSet { defaults.set(autoSuggest, forKey: Keys.autoSuggest) }
+    }
+    @Published public var autoSyncMemoryToCRM: Bool {
+        didSet { defaults.set(autoSyncMemoryToCRM, forKey: Keys.autoSyncMemoryToCRM) }
     }
     @Published public var autoEnterOnApply: Bool {
         didSet { defaults.set(autoEnterOnApply, forKey: Keys.autoEnterOnApply) }
@@ -88,6 +92,7 @@ public final class SettingsStore: ObservableObject {
         self.directModel = defaults.string(forKey: Keys.directModel) ?? "deepseek-chat"
         self.directAPIKey = keychain.read(account: Keys.directKeyAccount)
         self.autoSuggest = defaults.object(forKey: Keys.autoSuggest) as? Bool ?? true
+        self.autoSyncMemoryToCRM = defaults.object(forKey: Keys.autoSyncMemoryToCRM) as? Bool ?? false
         self.autoEnterOnApply = defaults.object(forKey: Keys.autoEnterOnApply) as? Bool ?? false
         self.restoreClipboard = defaults.object(forKey: Keys.restoreClipboard) as? Bool ?? true
         self.autoHideWhenInactive = defaults.object(forKey: Keys.autoHideWhenInactive) as? Bool ?? false

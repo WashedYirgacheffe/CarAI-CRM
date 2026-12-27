@@ -11,7 +11,9 @@ export const CopilotSuggestRequestSchema = z.object({
   peerName: z.string().trim().max(160).optional(),
   wechatNo: z.string().trim().max(120).optional(),
   isGroup: z.boolean().optional(),
-  messages: z.array(CopilotMessageSchema).max(40).default([]),
+  messages: z.array(CopilotMessageSchema).max(60).default([]),
+  /** 客户端本地沉淀的更早期长期记忆摘要（支持跨天/长群聊上下文延续） */
+  conversationSummary: z.string().trim().max(2000).optional(),
   instruction: z.string().trim().max(800).optional(),
   tone: z.enum(["balanced", "professional", "friendly", "concise"]).optional(),
   replyLanguage: z.string().trim().max(32).optional(),
@@ -51,6 +53,8 @@ export type CopilotSuggestResponse = {
     riskAlert: string | null;
     dataUsed: string[];
   };
+  /** 滚动更新的长期记忆摘要，由客户端持久化保存用于后续长上下文衔接 */
+  memorySummary?: string;
   suggestions: CopilotSuggestionItem[];
   generatedAt: string;
 };

@@ -6,7 +6,7 @@ const ArchiveBodySchema = z.object({
   peerName: z.string().trim().min(1).max(160),
   wechatNo: z.string().trim().max(120).optional(),
   isGroup: z.boolean().optional(),
-  messages: z.array(CopilotMessageSchema).min(1).max(60),
+  messages: z.array(CopilotMessageSchema).min(1).max(200),
 });
 
 /** 微信悬浮窗插件：一键将当前识别到的微信聊天记录归档同步到 CRM 微信会话与关联客户 */

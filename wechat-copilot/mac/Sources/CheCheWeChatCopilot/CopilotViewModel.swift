@@ -8,6 +8,7 @@ public final class CopilotViewModel: ObservableObject {
     public let settings: SettingsStore
     public let permissions: PermissionsManager
     public let tracker: WeChatWindowTracker
+    public let memoryStore: ConversationMemoryStore
     private let reader: WeChatContextReader
     private let applier: WeChatReplyApplier
     private let aiClient: AISuggestionClient
@@ -17,8 +18,12 @@ public final class CopilotViewModel: ObservableObject {
     @Published public var isCollapsed: Bool = false
     @Published public var isDetached: Bool = false
     @Published public var showContextDrawer: Bool = false
+    @Published public var showHistoryDrawer: Bool = false
 
     @Published public private(set) var capturedContext: CapturedChatContext?
+    @Published public private(set) var activeConversation: StoredConversation?
+    @Published public private(set) var savedConversations: [StoredConversation] = []
+    @Published public private(set) var visibleMessageCount: Int = 0
     @Published public private(set) var lastLayout: DetectedWeChatLayout?
     @Published public private(set) var response: CopilotSuggestResponse?
     @Published public private(set) var isReadingContext: Bool = false
@@ -45,12 +50,14 @@ public final class CopilotViewModel: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private var aiTask: Task<Void, Never>?
     private var lastGeneratedDigest: String?
+    private var lastPeerKey: String?
     private var cancellables: Set<AnyCancellable> = []
 
     public init(
         settings: SettingsStore = SettingsStore(),
         permissions: PermissionsManager? = nil,
         tracker: WeChatWindowTracker? = nil,
+        memoryStore: ConversationMemoryStore = ConversationMemoryStore(),
         reader: WeChatContextReader = WeChatContextReader(),
         applier: WeChatReplyApplier? = nil,
         aiClient: AISuggestionClient = AISuggestionClient()
@@ -58,11 +65,13 @@ public final class CopilotViewModel: ObservableObject {
         self.settings = settings
         self.permissions = permissions ?? PermissionsManager()
         self.tracker = tracker ?? WeChatWindowTracker()
+        self.memoryStore = memoryStore
         self.reader = reader
         self.applier = applier ?? WeChatReplyApplier()
         self.aiClient = aiClient
         self.selectedTone = settings.defaultTone
         self.selectedLanguage = settings.replyLanguage
+        self.savedConversations = memoryStore.loadAll()
 
         bindState()
     }
@@ -115,6 +124,12 @@ public final class CopilotViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
+    public var agentMood: CheCheAgentMood {
+        if isGeneratingAI { return .writing }
+        if isReadingContext { return .thinking }
+        return .idle
+    }
+
     public func start() {
         tracker.start()
         restartMonitorTimer()
@@ -149,7 +164,7 @@ public final class CopilotViewModel: ObservableObject {
         await refreshContext(forceOCR: false, forceAI: false)
     }
 
-    // MARK: - 快速接入辅助（内联引导直接完成，免弹窗打扰）
+    // MARK: - 快速接入辅助
 
     public func pasteClipboardIntoCrmToken() {
         guard let str = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -175,7 +190,7 @@ public final class CopilotViewModel: ObservableObject {
 
     public func openCrmTokenSettingsPage() {
         let base = settings.normalizedCrmBaseURL.isEmpty ? "https://crm.caraicrm.com" : settings.normalizedCrmBaseURL
-        if let url = URL(string: "\(base)/settings/cli") {
+        if let url = URL(string: "\(base)/settings/api-keys") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -208,7 +223,7 @@ public final class CopilotViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 抓取微信实时上下文
+    // MARK: - 抓取微信实时上下文 + 长期记忆自动拼接
 
     public func refreshContext(forceOCR: Bool = true, forceAI: Bool = true) async {
         permissions.refresh()
@@ -239,15 +254,8 @@ public final class CopilotViewModel: ObservableObject {
                 return
             }
 
-            if let ctx = outcome.context {
-                let digestChanged = ctx.digest != capturedContext?.digest
-                capturedContext = ctx
-                errorMessage = nil
-
-                let shouldTriggerAI = forceAI || (settings.autoSuggest && digestChanged && ctx.digest != lastGeneratedDigest && !ctx.messages.isEmpty)
-                if shouldTriggerAI && settings.isConfigured {
-                    generateSuggestions()
-                }
+            if let rawCtx = outcome.context {
+                applyCapturedSnapshot(rawCtx, forceAI: forceAI)
             } else if forceAI, capturedContext != nil {
                 generateSuggestions()
             }
@@ -255,6 +263,58 @@ public final class CopilotViewModel: ObservableObject {
             if forceOCR {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// 把本屏识别到的气泡并入本地持久化长记忆时间线（支持群聊向上翻页补录与新消息平滑追加）
+    private func applyCapturedSnapshot(_ rawCtx: CapturedChatContext, forceAI: Bool) {
+        let peerName = rawCtx.peerName.isEmpty ? (activeConversation?.peerName ?? "当前微信会话") : rawCtx.peerName
+        let peerKey = ConversationMemoryStore.conversationKey(for: peerName)
+        let switchedConversation = lastPeerKey != nil && lastPeerKey != peerKey
+        lastPeerKey = peerKey
+
+        let merge = memoryStore.ingest(
+            peerName: peerName,
+            isGroup: rawCtx.isGroup,
+            visibleMessages: rawCtx.messages
+        )
+        let conv = merge.conversation
+        activeConversation = conv
+        visibleMessageCount = merge.visibleCount
+        if merge.addedCount > 0 || merge.prependedCount > 0 || switchedConversation {
+            savedConversations = memoryStore.loadAll()
+        }
+
+        // 发送给 AI 的是拼接后的长上下文（最多 40 条）+ 持久化早期滚动摘要
+        let mergedMessages = conv.messages.suffix(40).map(\.asChatMessage)
+        let mergedDigest = ChatParser.conversationDigest(peerName: conv.peerName, messages: Array(mergedMessages))
+
+        capturedContext = CapturedChatContext(
+            peerName: conv.peerName,
+            isGroup: conv.isGroup,
+            messages: Array(mergedMessages),
+            digest: mergedDigest,
+            capturedAt: rawCtx.capturedAt,
+            source: rawCtx.source,
+            chatPaneMinXFraction: rawCtx.chatPaneMinXFraction,
+            composerMinYFraction: rawCtx.composerMinYFraction
+        )
+        errorMessage = nil
+
+        if merge.prependedCount > 0 && merge.addedCount == 0 && !forceAI {
+            showToast("已向前补录 \(merge.prependedCount) 条更早历史 · 共沉淀 \(conv.messages.count) 条记忆")
+            return
+        }
+
+        // 如开启了自动云端长记忆同步，收到新消息时静默归档到车车 CRM
+        if settings.autoSyncMemoryToCRM && settings.mode == .crm && settings.isConfigured && merge.addedCount > 0 {
+            archiveSilentlyToCRM(context: capturedContext!)
+        }
+
+        let hasNewMaterial = switchedConversation || merge.addedCount > 0 || mergedDigest != lastGeneratedDigest
+        let shouldTriggerAI = forceAI || (settings.autoSuggest && hasNewMaterial && !mergedMessages.isEmpty)
+        if shouldTriggerAI && settings.isConfigured {
+            generateSuggestions()
         }
     }
 
@@ -272,24 +332,77 @@ public final class CopilotViewModel: ObservableObject {
             return
         }
 
-        let guessedPeer = msgs.first(where: { $0.sender == .customer })?.senderName ?? capturedContext?.peerName ?? "微信客户"
+        let guessedPeer = activeConversation?.peerName
+            ?? msgs.first(where: { $0.sender == .customer })?.senderName
+            ?? "微信客户"
         let digest = ChatParser.conversationDigest(peerName: guessedPeer, messages: msgs)
-        capturedContext = CapturedChatContext(
+        let rawCtx = CapturedChatContext(
             peerName: guessedPeer,
-            isGroup: false,
+            isGroup: activeConversation?.isGroup ?? false,
             messages: msgs,
             digest: digest,
             capturedAt: Date(),
             source: .clipboard
         )
-        errorMessage = nil
-        showToast("已从剪贴板读取 \(msgs.count) 条消息")
-        if settings.isConfigured {
-            generateSuggestions()
-        }
+        applyCapturedSnapshot(rawCtx, forceAI: true)
+        showToast("已导入 \(msgs.count) 条消息并并入长期记忆")
     }
 
-    // MARK: - 生成 AI 回复建议
+    // MARK: - 长期记忆管理
+
+    public func selectSavedConversation(_ conv: StoredConversation) {
+        activeConversation = conv
+        lastPeerKey = conv.key
+        visibleMessageCount = 0
+        showHistoryDrawer = false
+        let mergedMessages = conv.messages.suffix(40).map(\.asChatMessage)
+        let digest = ChatParser.conversationDigest(peerName: conv.peerName, messages: Array(mergedMessages))
+        capturedContext = CapturedChatContext(
+            peerName: conv.peerName,
+            isGroup: conv.isGroup,
+            messages: Array(mergedMessages),
+            digest: digest,
+            capturedAt: conv.updatedAt,
+            source: .screenOCR
+        )
+        showToast("已切换查看「\(conv.peerName)」的 \(conv.messages.count) 条长期记忆")
+    }
+
+    public func clearCurrentConversationMemory() {
+        guard let peer = activeConversation?.peerName ?? capturedContext?.peerName else { return }
+        memoryStore.clear(peerName: peer)
+        activeConversation = nil
+        capturedContext = nil
+        response = nil
+        lastGeneratedDigest = nil
+        visibleMessageCount = 0
+        savedConversations = memoryStore.loadAll()
+        showToast("已清空「\(peer)」的本地长期记忆")
+    }
+
+    public func deleteSavedConversation(_ conv: StoredConversation) {
+        memoryStore.clear(peerName: conv.peerName)
+        if activeConversation?.key == conv.key {
+            activeConversation = nil
+            capturedContext = nil
+            response = nil
+            lastGeneratedDigest = nil
+        }
+        savedConversations = memoryStore.loadAll()
+        showToast("已删除「\(conv.peerName)」的本地记忆")
+    }
+
+    public func openMemoryFolderInFinder() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let folder = appSupport
+            .appendingPathComponent("CheCheWeChatCopilot", isDirectory: true)
+            .appendingPathComponent("conversations", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+
+    // MARK: - 生成 AI 回复建议（携带长期记忆 + 滚动摘要）
 
     public func generateSuggestions(overrideInstruction: String? = nil) {
         guard let ctx = capturedContext else {
@@ -307,6 +420,7 @@ public final class CopilotViewModel: ObservableObject {
         let snapshot = SettingsSnapshot(from: settings)
         let tone = selectedTone
         let lang = selectedLanguage
+        let rollingSummary = activeConversation?.rollingSummary
 
         aiTask?.cancel()
         isGeneratingAI = true
@@ -319,6 +433,7 @@ public final class CopilotViewModel: ObservableObject {
                 let res = try await self.aiClient.suggest(
                     settings: snapshot,
                     context: ctx,
+                    conversationSummary: rollingSummary,
                     instruction: effectiveInstruction.isEmpty ? nil : effectiveInstruction,
                     tone: tone,
                     replyLanguage: lang
@@ -329,6 +444,11 @@ public final class CopilotViewModel: ObservableObject {
                     self.lastGeneratedDigest = ctx.digest
                     self.isGeneratingAI = false
                     self.errorMessage = nil
+                    if let summary = res.memorySummary, !summary.isEmpty {
+                        self.memoryStore.updateRollingSummary(peerName: ctx.peerName, summary: summary)
+                        self.activeConversation = self.memoryStore.load(peerName: ctx.peerName)
+                        self.savedConversations = self.memoryStore.loadAll()
+                    }
                     if overrideInstruction == nil && !self.customInstruction.isEmpty {
                         self.customInstruction = ""
                     }
@@ -385,8 +505,8 @@ public final class CopilotViewModel: ObservableObject {
     }
 
     public func archiveCurrentChatToCRM() {
-        guard let ctx = capturedContext, !ctx.messages.isEmpty else {
-            showToast("暂无可归档的聊天上下文")
+        guard let conv = activeConversation, !conv.messages.isEmpty else {
+            showToast("暂无可同步的聊天上下文")
             return
         }
         guard settings.mode == .crm, settings.isConfigured else {
@@ -394,6 +514,12 @@ public final class CopilotViewModel: ObservableObject {
             return
         }
 
+        let ctx = CapturedChatContext(
+            peerName: conv.peerName,
+            isGroup: conv.isGroup,
+            messages: conv.messages.suffix(120).map(\.asChatMessage),
+            digest: ""
+        )
         let snapshot = SettingsSnapshot(from: settings)
         isArchiving = true
         Task { [weak self] in
@@ -403,7 +529,7 @@ public final class CopilotViewModel: ObservableObject {
                 await MainActor.run {
                     self.isArchiving = false
                     let n = res.inserted ?? res.archivedCount ?? 0
-                    self.showToast(n > 0 ? "已同步 \(n) 条消息到车车 CRM" : "当前记录已在 CRM 中保持最新")
+                    self.showToast(n > 0 ? "已将 \(n) 条新消息同步至车车 CRM" : "当前长记忆已与车车 CRM 保持同步")
                 }
             } catch {
                 await MainActor.run {
@@ -411,6 +537,13 @@ public final class CopilotViewModel: ObservableObject {
                     self.showToast("同步失败：\(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    private func archiveSilentlyToCRM(context: CapturedChatContext) {
+        let snapshot = SettingsSnapshot(from: settings)
+        Task {
+            _ = try? await aiClient.archiveToCRM(settings: snapshot, context: context)
         }
     }
 
